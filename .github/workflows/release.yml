@@ -11,7 +11,9 @@ jobs:
   build:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Build and test without changing installed apps
         shell: pwsh
         run: ./test.ps1 -Offline
@@ -31,7 +33,7 @@ jobs:
             $version = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $PWD 'dist/Check-Update.exe')).Version
             if ($env:GITHUB_REF_NAME -ne ('v' + $version.ToString(3))) { throw 'Tag does not match executable version' }
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Check-Update-Windows-Unsigned
           path: |

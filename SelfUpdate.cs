@@ -88,7 +88,7 @@ namespace UpdateHub
         private static HttpClient Client()
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+            var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
             {
                 Timeout = TimeSpan.FromSeconds(45),
                 MaxResponseContentBufferSize = 1024 * 1024
@@ -143,13 +143,18 @@ namespace UpdateHub
 
         public static string Hash(string path)
         {
+            using (var stream = File.OpenRead(path)) return Hash(stream);
+        }
+
+        private static string Hash(Stream stream)
+        {
             using (var hash = SHA256.Create())
-            using (var stream = File.OpenRead(path)) return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
 
         public static bool ValidHash(string hash)
         {
-            return hash != null && System.Text.RegularExpressions.Regex.IsMatch(hash, "^[0-9a-fA-F]{64}$");
+            return hash != null && System.Text.RegularExpressions.Regex.IsMatch(hash, @"\A[0-9a-fA-F]{64}\z");
         }
 
         public static byte[] SignaturePayload(string tag, string name, string hash)
@@ -295,8 +300,21 @@ namespace UpdateHub
                 File.Copy(source, stage, false);
                 if (!String.Equals(Hash(stage), expectedHash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Проверка подготовленного файла не пройдена.");
                 File.Replace(stage, target, backup, true);
-                try { start(target); }
-                catch { File.Copy(backup, target, true); throw; }
+                try
+                {
+                    // Keep the installed file open without write or delete sharing until process creation completes.
+                    using (var installed = File.OpenRead(target))
+                    {
+                        if (!String.Equals(Hash(installed), expectedHash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("Установленный файл обновления не прошёл проверку.");
+                        start(target);
+                    }
+                }
+                catch
+                {
+                    File.Replace(backup, target, null);
+                    throw;
+                }
             }
             finally { if (File.Exists(stage)) File.Delete(stage); }
         }
@@ -307,11 +325,22 @@ namespace UpdateHub
                 throw new InvalidDataException("Файл обновления изменился после скачивания.");
             string current = typeof(SelfUpdate).Assembly.Location;
             string helper = Path.Combine(Path.GetDirectoryName(downloaded.Path), "update-helper.exe");
-            File.Copy(current, helper, true);
-            var info = new ProcessStartInfo(helper) { UseShellExecute = false, CreateNoWindow = true };
-            info.Arguments = "--apply-update " + Process.GetCurrentProcess().Id + " \"" + current + "\" \"" + downloaded.Path
-                + "\" " + downloaded.Tag + " " + downloaded.Hash + " " + Convert.ToBase64String(downloaded.Signature);
-            Process.Start(info);
+            File.Copy(current, helper, false);
+            using (var helperFile = File.OpenRead(helper))
+            using (var parent = Process.GetCurrentProcess())
+            {
+                if (!String.Equals(Hash(helperFile), Hash(current), StringComparison.Ordinal))
+                    throw new InvalidDataException("Копия программы для обновления не прошла проверку.");
+                var info = ExecutableStartInfo(helper);
+                info.Arguments = "--apply-update " + parent.Id + " \"" + current + "\" \"" + downloaded.Path
+                    + "\" " + downloaded.Tag + " " + downloaded.Hash + " " + Convert.ToBase64String(downloaded.Signature);
+                using (Process.Start(info)) { }
+            }
+        }
+
+        private static ProcessStartInfo ExecutableStartInfo(string path)
+        {
+            return new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory };
         }
 
         public static bool RunHelper(string[] args)
@@ -323,18 +352,20 @@ namespace UpdateHub
                 var next = ParseVersion(args[4]);
                 if (next == null || next <= CurrentVersion
                     || !VerifyReleaseSignature(args[4], AssetName, args[5], Convert.FromBase64String(args[6]))
+                    || !String.Equals(Hash(args[3]), args[5], StringComparison.OrdinalIgnoreCase)
                     || System.Reflection.AssemblyName.GetAssemblyName(args[3]).Version != next)
                     throw new InvalidDataException("Не удалось подтвердить подпись или версию обновления.");
                 try { using (var parent = Process.GetProcessById(Int32.Parse(args[1]))) if (!parent.WaitForExit(60000)) throw new TimeoutException("Приложение ещё открыто. Закройте его и повторите обновление."); }
                 catch (ArgumentException) { }
                 var installed = System.Reflection.AssemblyName.GetAssemblyName(args[2]);
-                if (installed.Name != typeof(SelfUpdate).Assembly.GetName().Name || installed.Version != CurrentVersion)
+                if (installed.Name != typeof(SelfUpdate).Assembly.GetName().Name || installed.Version != CurrentVersion
+                    || !String.Equals(Hash(args[2]), Hash(typeof(SelfUpdate).Assembly.Location), StringComparison.Ordinal))
                     throw new InvalidDataException("Установленный файл Check Update изменился. Повторите проверку версии.");
-                ReplaceAndRestart(args[3], args[2], args[5], path => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }));
+                ReplaceAndRestart(args[3], args[2], args[5], path => { using (Process.Start(ExecutableStartInfo(path))) { } });
             }
             catch (Exception ex)
             {
-                System.Windows.MessageBox.Show("Не удалось заменить приложение. Предыдущая версия сохранена.\n\n" + ex.Message, "Check Update");
+                System.Windows.MessageBox.Show("Не удалось завершить обновление приложения.\n\n" + ex.Message, "Check Update");
             }
             return true;
         }

@@ -16,7 +16,7 @@ using System.Windows.Media.Imaging;
 
 [assembly: System.Reflection.AssemblyTitle("Check Update")]
 [assembly: System.Reflection.AssemblyProduct("Check Update")]
-[assembly: System.Reflection.AssemblyVersion("0.12.2.0")]
+[assembly: System.Reflection.AssemblyVersion("0.12.3.0")]
 
 namespace UpdateHub
 {
@@ -334,14 +334,19 @@ namespace UpdateHub
         private async Task<List<Package>> LoadPackagesAsync()
         {
             var result = await Task.Run(() => Winget.Run("list --source winget --disable-interactivity", 120000));
-            Log("Проверка: " + result.Code + "\n" + result.Output + "\n" + result.Error, result.Code != 0);
-            if (result.Code != 0) throw new InvalidOperationException("Windows не смогла проверить программы. Проверьте интернет и доступность WinGet. Подробности — в журнале.");
-            return await Task.Run(() =>
+            if (result.Code != 0)
             {
-                var found = Winget.Parse(result.Output);
-                PackageIcons.Populate(found);
-                return found;
+                Log("Ошибка проверки WinGet: " + result.Code + "\n" + result.Error, true);
+                throw new InvalidOperationException("Windows не смогла проверить программы. Проверьте интернет и доступность WinGet. Подробности — в журнале.");
+            }
+            var found = await Task.Run(() =>
+            {
+                var parsed = Winget.Parse(result.Output);
+                PackageIcons.Populate(parsed);
+                return parsed;
             });
+            Log("Проверка WinGet завершена. Найдено программ: " + found.Count);
+            return found;
         }
 
         private void ReplacePackages(List<Package> found)

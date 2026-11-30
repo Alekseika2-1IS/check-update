@@ -128,6 +128,7 @@ public static class Tests
         Check(SelfUpdate.ParseRelease(releaseJson, new Version(1, 0, 0, 0)) != null, "new release with expected assets detected");
         Check(!SelfUpdate.VerifyReleaseSignature("v9.0.0", SelfUpdate.AssetName, new string('0', 64), new byte[384]),
             "an invalid release signature is refused");
+        Check(!SelfUpdate.ValidHash(new string('a', 64) + "\n"), "checksum must end after the 64th hex digit");
         rejected = false;
         try { SelfUpdate.ParseRelease(releaseJson.Replace("/v9.0.0/", "/v8.0.0/"), new Version(1, 0, 0, 0)); }
         catch (InvalidDataException) { rejected = true; }
@@ -139,13 +140,27 @@ public static class Tests
         string source = Path.Combine(temp, "new.exe"), destination = Path.Combine(temp, "app.exe");
         File.WriteAllText(source, "new version"); File.WriteAllText(destination, "old version");
         bool started = false;
-        SelfUpdate.ReplaceAndRestart(source, destination, SelfUpdate.Hash(source), path => { started = File.ReadAllText(path) == "new version"; });
+        bool blockedWrite = false;
+        SelfUpdate.ReplaceAndRestart(source, destination, SelfUpdate.Hash(source), path =>
+        {
+            started = File.ReadAllText(path) == "new version";
+            try { using (File.OpenWrite(path)) { } }
+            catch (IOException) { blockedWrite = true; }
+        });
+        Check(blockedWrite, "verified installed executable remains read-only until restart");
         Check(started && File.ReadAllText(destination + ".previous") == "old version", "update replaces file and preserves previous version");
         File.WriteAllText(destination, "restore this version");
         try { SelfUpdate.ReplaceAndRestart(source, destination, SelfUpdate.Hash(source), path => { throw new IOException("restart failed"); }); } catch (IOException) { }
         Check(File.ReadAllText(destination) == "restore this version", "restart failure restores previous executable");
         rejected = false; try { SelfUpdate.ReplaceAndRestart(source, destination, new string('0', 64), path => { }); } catch (InvalidDataException) { rejected = true; }
         Check(rejected && File.ReadAllText(destination) == "restore this version", "checksum mismatch leaves installed file intact");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), source, true);
+        SelfUpdate.ReplaceAndRestart(source, destination, SelfUpdate.Hash(source), path =>
+        {
+            using (var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path, "/d /c exit 0")
+            { UseShellExecute = false, CreateNoWindow = true }))
+                Check(process.WaitForExit(5000) && process.ExitCode == 0, "Windows launches the locked verified executable");
+        });
         File.Delete(source); File.Delete(destination); File.Delete(destination + ".previous"); Directory.Delete(temp);
         bool offline = args.Contains("--offline");
         var real = parsed;
