@@ -50,6 +50,7 @@ namespace UpdateHub
     public partial class MainWindow
     {
         private const string ScheduleTimeKey = "DailyUpdateTime";
+        private const string SchedulePolicyKey = "DailyUpdatePolicy";
         private const string LastScheduledDayKey = "LastDailyUpdateDay";
         private readonly DispatcherTimer scheduleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         private Button scheduleButton;
@@ -60,7 +61,7 @@ namespace UpdateHub
             var panel = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
             var export = WorkflowButton("Сохранить список", async () => { showUpdates(); await TransferProgramsAsync(false); });
             var import = WorkflowButton("Перенести программы", async () => { showUpdates(); await TransferProgramsAsync(true); });
-            scheduleButton = WorkflowButton("Расписание обновлений", () => { ConfigureSchedule(); return Task.FromResult(0); });
+            scheduleButton = WorkflowButton("Расписание обновлений", ConfigureScheduleAsync);
             panel.Children.Add(export);
             panel.Children.Add(import);
             panel.Children.Add(scheduleButton);
@@ -154,35 +155,117 @@ namespace UpdateHub
             finally { installing = false; SetBusy(false); }
         }
 
-        private void ConfigureSchedule()
+        private async Task ConfigureScheduleAsync()
         {
+            SetBusy(true);
             try
             {
+                string[] policy;
+                string legacyTime;
+                using (var settings = Registry.CurrentUser.OpenSubKey(SettingsKey))
+                {
+                    policy = ReadSchedulePolicy(settings);
+                    legacyTime = settings == null ? null : settings.GetValue(ScheduleTimeKey) as string;
+                }
+                var allowed = new HashSet<string>(policy.Skip(1), StringComparer.OrdinalIgnoreCase);
+                List<Package> scanned = null;
+                status.Text = "Проверяем программы для расписания…";
+                try
+                {
+                    scanned = await LoadPackagesAsync();
+                    LoadSkippedVersions(scanned, required: true);
+                }
+                catch (Exception ex) { scanned = null; Log("Предпросмотр расписания: " + ex, true); }
+                status.Text = scanned == null ? "Не удалось проверить программы для расписания." : "Список программ для расписания получен.";
+
+                var enabled = new CheckBox { Content = "Устанавливать обновления ежедневно", IsChecked = policy.Length > 0 };
+                var time = new TextBox { Text = policy.FirstOrDefault() ?? legacyTime ?? "19:00", Width = 90,
+                    HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8) };
+                System.Windows.Automation.AutomationProperties.SetName(time, "Местное время установки");
+                var fields = new StackPanel();
+                fields.Children.Add(enabled);
+                fields.Children.Add(Label("Местное время (ЧЧ:ММ)", 12, "#9CAABB"));
+                fields.Children.Add(time);
+                fields.Children.Add(Label("Разрешённые программы", 13, "#EDF4FC"));
+                var choices = new StackPanel();
+                fields.Children.Add(new ScrollViewer { MaxHeight = 132, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = choices });
+                var heading = Label("Что будет установлено по текущей проверке", 13, "#EDF4FC");
+                heading.Margin = new Thickness(0, 8, 0, 4);
+                fields.Children.Add(heading);
+                var preview = Label("", 12, "#B1C0D4");
+                fields.Children.Add(new ScrollViewer { MaxHeight = 90, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = preview });
+                Action refreshPreview = () =>
+                {
+                    if (enabled.IsChecked != true) { preview.Text = "Расписание выключено."; return; }
+                    if (scanned == null) { preview.Text = "Не удалось получить список обновлений. Откройте расписание ещё раз для проверки."; return; }
+                    var queue = ScheduledQueue(scanned, allowed);
+                    preview.Text = queue.Count == 0 ? "Для разрешённых программ сейчас нет обновлений."
+                        : String.Join(Environment.NewLine, queue.Select(p => p.Name + " · " + p.Installed + " → " + p.Available));
+                };
+                var installed = (scanned ?? new List<Package>()).ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
+                foreach (var id in installed.Keys.Union(allowed, StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(id => installed.ContainsKey(id) ? installed[id].Name : id, StringComparer.CurrentCultureIgnoreCase))
+                {
+                    Package package;
+                    var item = new CheckBox { Content = installed.TryGetValue(id, out package) ? package.Name : id,
+                        IsChecked = allowed.Contains(id), ToolTip = id, Margin = new Thickness(0, 2, 0, 2) };
+                    item.Checked += (s, e) => { allowed.Add(id); refreshPreview(); };
+                    item.Unchecked += (s, e) => { allowed.Remove(id); refreshPreview(); };
+                    choices.Children.Add(item);
+                }
+                if (choices.Children.Count == 0) choices.Children.Add(Label("Программы не найдены.", 12, "#9CAABB"));
+                enabled.Checked += (s, e) => refreshPreview();
+                enabled.Unchecked += (s, e) => refreshPreview();
+                refreshPreview();
+
+                string summary = legacyTime != null && policy.Length == 0
+                    ? "Старое расписание приостановлено. Выберите программы и включите его снова."
+                    : "Check Update должен быть открыт. При запуске после выбранного времени проверка начнётся в тот же день.";
+                var dialog = BuildConfirmation("Расписание", "Ежедневные обновления", summary, fields,
+                    "WinGet обновит разрешённые программы без отдельного подтверждения. Пропущенные версии исключаются. Установщик может закрыть программу или запросить права.",
+                    "Сохранить", "Отмена", 620);
+                if (!ShowWorkflowConfirmation(dialog)) return;
+                string selectedTime = time.Text.Trim();
+                DateTime parsed;
+                if (enabled.IsChecked == true && (!DateTime.TryParseExact(selectedTime, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed)
+                    || allowed.Count == 0 || allowed.Count > 2000))
+                {
+                    ShowError("Укажите время в формате ЧЧ:ММ и выберите от одной до 2000 программ. Настройка не сохранена.");
+                    return;
+                }
                 using (var settings = Registry.CurrentUser.CreateSubKey(SettingsKey))
                 {
-                    string savedTime = settings.GetValue(ScheduleTimeKey) as string;
-                    var enabled = new CheckBox { Content = "Устанавливать доступные обновления ежедневно", IsChecked = savedTime != null };
-                    var time = new TextBox { Text = savedTime ?? "19:00", Width = 90, HorizontalAlignment = HorizontalAlignment.Left,
-                        Margin = new Thickness(0, 7, 0, 0) };
-                    System.Windows.Automation.AutomationProperties.SetName(time, "Местное время установки");
-                    var fields = new StackPanel();
-                    fields.Children.Add(enabled);
-                    fields.Children.Add(Label("Местное время (ЧЧ:ММ)", 12, "#9CAABB"));
-                    fields.Children.Add(time);
-                    var dialog = BuildConfirmation("Расписание", "Ежедневные обновления",
-                        "Check Update должен быть открыт. Если открыть его позже выбранного времени, проверка начнётся в тот же день.", fields,
-                        "После сохранения выбранного расписания WinGet будет обновлять программы без отдельного подтверждения. Пропущенные версии исключаются. Сохраните работу перед выбранным временем: установщик может закрыть обновляемую программу или запросить права.",
-                        "Сохранить", "Отмена", 620);
-                    if (!ShowWorkflowConfirmation(dialog)) return;
-                    DateTime parsed;
-                    if (enabled.IsChecked != true) settings.DeleteValue(ScheduleTimeKey, false);
-                    else if (DateTime.TryParseExact(time.Text.Trim(), "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed))
-                        settings.SetValue(ScheduleTimeKey, parsed.ToString("HH:mm", CultureInfo.InvariantCulture));
-                    else { ShowError("Укажите время в формате ЧЧ:ММ, например 19:00. Настройка не сохранена."); return; }
-                    RefreshScheduleStatus(settings.GetValue(ScheduleTimeKey) as string);
+                    settings.DeleteValue(ScheduleTimeKey, false);
+                    if (enabled.IsChecked == true)
+                        settings.SetValue(SchedulePolicyKey, new[] { selectedTime }.Concat(allowed).ToArray(), RegistryValueKind.MultiString);
+                    else settings.DeleteValue(SchedulePolicyKey, false);
                 }
+                RefreshScheduleStatus(enabled.IsChecked == true ? selectedTime : null);
             }
             catch (Exception ex) { Log("Расписание: " + ex, true); ShowError("Не удалось сохранить расписание."); }
+            finally { SetBusy(false); }
+        }
+
+        private static string[] ReadSchedulePolicy(RegistryKey settings)
+        {
+            var policy = settings == null ? null : settings.GetValue(SchedulePolicyKey) as string[];
+            return ValidateSchedulePolicy(policy);
+        }
+
+        internal static string[] ValidateSchedulePolicy(string[] policy)
+        {
+            DateTime parsed;
+            if (policy == null || policy.Length < 2 || policy.Length > 2001 ||
+                !DateTime.TryParseExact(policy[0], "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed))
+                return new string[0];
+            try { foreach (string id in policy.Skip(1)) Winget.Quote(id); }
+            catch (ArgumentException) { return new string[0]; }
+            return policy;
+        }
+
+        internal static List<Package> ScheduledQueue(IEnumerable<Package> available, HashSet<string> allowed)
+        {
+            return available.Where(p => p.CanSelect && allowed.Contains(p.Id)).ToList();
         }
 
         private void StartUpdateSchedule()
@@ -216,13 +299,17 @@ namespace UpdateHub
             bool started = false;
             try
             {
-                if (!TryClaimSchedule(DateTime.Now)) return;
+                var policy = TryClaimSchedule(DateTime.Now);
+                if (policy == null) return;
                 started = true;
                 SetBusy(true);
                 status.Text = "Проверяем программы по расписанию…";
-                ReplacePackages(await LoadPackagesAsync());
-                var available = packages.Where(p => p.CanSelect).ToList();
-                if (available.Count == 0) { status.Text = "Проверка по расписанию завершена. Обновлений нет."; return; }
+                ReplacePackages(await LoadPackagesAsync(), requireSkippedVersions: true);
+                var allowed = new HashSet<string>(policy.Skip(1), StringComparer.OrdinalIgnoreCase);
+                using (var settings = Registry.CurrentUser.OpenSubKey(SettingsKey))
+                    allowed.IntersectWith(ReadSchedulePolicy(settings).Skip(1));
+                var available = ScheduledQueue(packages, allowed);
+                if (available.Count == 0) { status.Text = "Проверка по расписанию завершена. Для разрешённых программ обновлений нет."; return; }
                 Log("Расписание: начата установка программ: " + available.Count);
                 await InstallUpdatesAsync(available, scheduled: true);
             }
@@ -234,14 +321,14 @@ namespace UpdateHub
             finally { if (started) SetBusy(false); }
         }
 
-        private bool TryClaimSchedule(DateTime now)
+        private string[] TryClaimSchedule(DateTime now)
         {
             using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
             using (var gate = new System.Threading.Mutex(false, @"Local\CheckUpdate.DailySchedule." + identity.User.Value))
             {
                 try
                 {
-                    if (!gate.WaitOne(0)) return false;
+                    if (!gate.WaitOne(0)) return null;
                 }
                 catch (System.Threading.AbandonedMutexException) { /* The previous instance exited; this instance owns the mutex. */ }
 
@@ -249,11 +336,12 @@ namespace UpdateHub
                 {
                     using (var settings = Registry.CurrentUser.OpenSubKey(SettingsKey, true))
                     {
-                        string time = settings == null ? null : settings.GetValue(ScheduleTimeKey) as string;
+                        var policy = ReadSchedulePolicy(settings);
+                        string time = policy.FirstOrDefault();
                         RefreshScheduleStatus(time);
-                        if (settings == null || !IsScheduleDue(now, time, settings.GetValue(LastScheduledDayKey) as string)) return false;
+                        if (settings == null || !IsScheduleDue(now, time, settings.GetValue(LastScheduledDayKey) as string)) return null;
                         settings.SetValue(LastScheduledDayKey, now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-                        return true;
+                        return policy;
                     }
                 }
                 finally { gate.ReleaseMutex(); }

@@ -16,7 +16,7 @@ using System.Windows.Media.Imaging;
 
 [assembly: System.Reflection.AssemblyTitle("Check Update")]
 [assembly: System.Reflection.AssemblyProduct("Check Update")]
-[assembly: System.Reflection.AssemblyVersion("0.12.3.0")]
+[assembly: System.Reflection.AssemblyVersion("0.12.4.0")]
 
 namespace UpdateHub
 {
@@ -349,12 +349,12 @@ namespace UpdateHub
             return found;
         }
 
-        private void ReplacePackages(List<Package> found)
+        private void ReplacePackages(List<Package> found, bool requireSkippedVersions = false)
         {
+            LoadSkippedVersions(found, requireSkippedVersions);
             var previousAttempts = packages.Select(p => p.LastAttempt).Where(entry => entry != null).ToList();
             foreach (var p in packages) p.PropertyChanged -= SelectionChanged;
             packages.Clear();
-            LoadSkippedVersions(found);
             foreach (var p in found) { p.PropertyChanged += SelectionChanged; packages.Add(p); }
             programsScanned = true;
             programScanFailed = false;

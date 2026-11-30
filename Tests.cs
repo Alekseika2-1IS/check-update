@@ -200,7 +200,7 @@ public static class Tests
         }
         else
         {
-            typeof(MainWindow).GetMethod("ReplacePackages", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, new object[] { real });
+            typeof(MainWindow).GetMethod("ReplacePackages", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, new object[] { real, false });
             typeof(MainWindow).GetMethod("ShowProgress", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, new object[] { "Проверка завершена", 1, 1, false });
         }
         var field = typeof(MainWindow).GetField("packages", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -686,6 +686,24 @@ public static class Tests
         Check(shouldRun("19:00", "2026-11-25") && !shouldRun("19:00", "2026-11-26")
             && !shouldRun("19:06", null) && !shouldRun(null, null),
             "daily schedule catches up after the selected time and runs at most once that day");
+        var validate = typeof(MainWindow).GetMethod("ValidateSchedulePolicy", BindingFlags.Static | BindingFlags.NonPublic);
+        Func<string[], string[]> policy = value => (string[])validate.Invoke(null, new object[] { value });
+        Check(policy(null).Length == 0 && policy(new[] { "19:00" }).Length == 0
+            && policy(new[] { "19:00", "Vendor.App --all" }).Length == 0
+            && policy(new[] { "19:00", "Vendor.App" }).Length == 2,
+            "schedule fails closed without an explicit valid allowlist");
+        var queue = typeof(MainWindow).GetMethod("ScheduledQueue", BindingFlags.Static | BindingFlags.NonPublic);
+        var packages = new[]
+        {
+            new Package { Id = "Vendor.App", Available = "2" },
+            new Package { Id = "Vendor.Other", Available = "2" },
+            new Package { Id = "Vendor.Skipped", Available = "2", Skipped = true },
+            new Package { Id = "Vendor.UpToDate" }
+        };
+        var allowed = new System.Collections.Generic.HashSet<string>(new[] { "vendor.app", "Vendor.Skipped", "Vendor.UpToDate" },
+            StringComparer.OrdinalIgnoreCase);
+        var scheduled = (System.Collections.Generic.List<Package>)queue.Invoke(null, new object[] { packages, allowed });
+        Check(scheduled.SequenceEqual(new[] { packages[0] }), "schedule includes only allowed, available, non-skipped updates");
     }
 
     private static void CheckVisualEffects(MainWindow window)

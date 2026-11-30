@@ -490,7 +490,7 @@ namespace UpdateHub
             SetButtonLabel(update, "Обновить выбранные · " + packages.Count(p => p.Selected && p.CanSelect), DownloadIcon, 18, 8);
         }
 
-        private void LoadSkippedVersions(IEnumerable<Package> found)
+        private void LoadSkippedVersions(IEnumerable<Package> found, bool required = false)
         {
             try
             {
@@ -501,7 +501,11 @@ namespace UpdateHub
                         package.Skipped = String.Equals(key.GetValue(package.Id) as string, package.Available, StringComparison.Ordinal);
                 }
             }
-            catch (Exception ex) { Log("Не удалось прочитать пропущенные версии: " + ex.Message); }
+            catch (Exception ex)
+            {
+                if (required) throw;
+                Log("Не удалось прочитать пропущенные версии: " + ex.Message);
+            }
         }
 
         private void RefreshSkipButton()
