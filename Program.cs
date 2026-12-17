@@ -16,7 +16,7 @@ using System.Windows.Media.Imaging;
 
 [assembly: System.Reflection.AssemblyTitle("Check Update")]
 [assembly: System.Reflection.AssemblyProduct("Check Update")]
-[assembly: System.Reflection.AssemblyVersion("0.12.4.0")]
+[assembly: System.Reflection.AssemblyVersion("0.12.5.0")]
 
 namespace UpdateHub
 {
@@ -256,7 +256,7 @@ namespace UpdateHub
             RefreshSkipButton();
             RefreshRecoveryButtons();
             appUpdate.IsEnabled = !value && !checkingVersion && !downloadingApp;
-            table.IsEnabled = !value; selectAll.IsEnabled = !value; onlyUpdates.IsEnabled = !value;
+            table.IsEnabled = !value; onlyUpdates.IsEnabled = !value; RefreshSelectShown();
             if (!value) progress.IsIndeterminate = false;
             RefreshMaintenance();
         }
@@ -359,7 +359,6 @@ namespace UpdateHub
             programsScanned = true;
             programScanFailed = false;
             ShowAttempts(previousAttempts.Where(entry => entry.CanRetry || entry.CanRecheck));
-            selectAll.IsChecked = false;
             RefreshCounters(); RefreshView(); RefreshMaintenance();
         }
 
@@ -438,7 +437,7 @@ namespace UpdateHub
             }
             catch (Win32Exception ex) { programScanFailed = true; progressText.Text = "Проверка не завершена"; status.Text = "WinGet не найден. Установите или обновите «Установщик приложений» в Microsoft Store."; Log(ex.ToString(), true); }
             catch (Exception ex) { programScanFailed = true; progressText.Text = "Проверка не завершена"; Log(ex.ToString(), true); status.Text = ex.Message; }
-            finally { scanningPrograms = false; SetBusy(false); }
+            finally { scanningPrograms = false; SetBusy(false); RefreshView(); }
             await systemScan;
         }
 

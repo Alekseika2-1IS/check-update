@@ -8,6 +8,8 @@ $compilerArguments += '/win32icon:' + (Join-Path $PSScriptRoot 'assets\app.ico')
 $compilerArguments += '/resource:' + (Join-Path $PSScriptRoot 'assets\app.png') + ',CheckUpdate.Icon.png'
 $compilerArguments += '/resource:' + (Join-Path $PSScriptRoot 'Theme.xaml') + ',CheckUpdate.Theme.xaml'
 $compilerArguments += '/resource:' + (Join-Path $PSScriptRoot 'assets\release-public-key.xml') + ',CheckUpdate.ReleasePublicKey.xml'
+$compilerArguments += '/resource:' + (Join-Path $PSScriptRoot 'assets\update-guide.xaml') + ',CheckUpdate.UpdateGuide.xaml'
+$compilerArguments += '/resource:' + (Join-Path $PSScriptRoot 'assets\update-guide.json') + ',CheckUpdate.UpdateGuide.json'
 $fontResourcePath = Join-Path $outputDirectory 'Check Update.g.resources'
 $fontResources = [System.Resources.ResourceWriter]::new($fontResourcePath)
 try {
@@ -31,6 +33,7 @@ $compilerArguments += Join-Path $PSScriptRoot 'NvidiaUpdates.cs'
 $compilerArguments += Join-Path $PSScriptRoot 'PackageIcons.cs'
 $compilerArguments += Join-Path $PSScriptRoot 'Workflows.cs'
 $compilerArguments += Join-Path $PSScriptRoot 'ButtonHelp.cs'
+$compilerArguments += Join-Path $PSScriptRoot 'UpdateGuide.cs'
 & (Join-Path $framework 'csc.exe') @compilerArguments
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 Write-Output (Join-Path $outputDirectory 'Check Update.exe')

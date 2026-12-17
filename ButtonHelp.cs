@@ -54,6 +54,7 @@ namespace UpdateHub
                 { "Проверить версию", "Ищет новый выпуск самого Check Update на GitHub." },
                 { "Скачать обновление", "Скачивает и проверяет новый выпуск Check Update, затем предлагает перезапуск." },
                 { "Перезапустить", "Открывает подтверждение перезапуска для установки скачанной версии Check Update." },
+                { "Как работают обновления", "Открывает интерактивную схему проверки, установки и восстановления предыдущей версии Check Update." },
                 { "Справка", "Открывает описание кнопок. Эту справку можно открыть клавишей F1." }
             }),
             Tuple.Create("Окна подтверждения", new[,]
@@ -102,6 +103,12 @@ namespace UpdateHub
         private Window BuildButtonHelp()
         {
             var entries = new StackPanel { Margin = new Thickness(0, 0, 14, 0) };
+            const string guideTitle = "Как работают обновления";
+            var guide = new Button { Content = guideTitle, HorizontalAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 0, 4) };
+            guide.SetResourceReference(StyleProperty, "AnimatedButton");
+            ApplyButtonHelp(guide, guideTitle);
+            entries.Children.Add(guide);
             foreach (var section in ButtonGuide)
             {
                 var heading = Label(section.Item1, 17, "#89E9FC");
@@ -122,8 +129,10 @@ namespace UpdateHub
             }
             var scroll = new ScrollViewer { Content = entries, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 MaxHeight = Math.Max(120, Math.Min(480, SystemParameters.WorkArea.Height - 235)) };
-            return BuildConfirmation("Справка", "Что делают кнопки", "Действия сгруппированы по разделам.",
+            var help = BuildConfirmation("Справка", "Что делают кнопки", "Действия сгруппированы по разделам.",
                 scroll, null, null, "Закрыть", 660);
+            guide.Click += (s, e) => BuildUpdateGuide(help).ShowDialog();
+            return help;
         }
     }
 }

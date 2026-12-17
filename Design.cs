@@ -351,12 +351,12 @@ namespace UpdateHub
             SetButtonLabel(update, "Обновить выбранные", DownloadIcon, 18, 8); update.Background = Paint("#78D9ED"); update.Foreground = Paint("#10212A"); update.BorderBrush = Paint("#78D9ED"); update.Padding = new Thickness(18, 11, 18, 11); update.IsEnabled = false;
             update.Style = (Style)FindResource("AnimatedButton");
             update.Click += async (s, e) => await UpdateAsync();
-            var clearSearch = new Button { Content = "×", FontSize = 19, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(7, 0, 0, 0), ToolTip = "Очистить поиск" };
+            var clearSearch = new Button { Content = "×", FontSize = 19, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(7, 0, 0, 0), IsEnabled = false };
             System.Windows.Automation.AutomationProperties.SetName(clearSearch, "Очистить поиск");
             ApplyButtonHelp(clearSearch, "Очистить поиск");
             clearSearch.Click += (s, e) => { search.Clear(); search.Focus(); }; DockPanel.SetDock(clearSearch, Dock.Right); searchRow.Children.Add(clearSearch);
             search.ToolTip = "Поиск по названию программы или идентификатору";
-            search.TextChanged += (s, e) => RefreshView();
+            search.TextChanged += (s, e) => { clearSearch.IsEnabled = search.Text.Length != 0; RefreshView(); };
             searchRow.Children.Add(BuildSearchField(search, "Поиск программы")); actions.Children.Add(searchRow);
             var filters = new DockPanel { Margin = new Thickness(0, 15, 0, 0) };
             summary.Foreground = Paint("#91A2B5"); summary.FontSize = 11; summary.VerticalAlignment = VerticalAlignment.Center; summary.Text = "Список ещё не загружен";
@@ -369,7 +369,12 @@ namespace UpdateHub
             onlyUpdates.Click += (s, e) => RefreshView(); options.Children.Add(onlyUpdates);
             selectAll.Content = "Выбрать показанные"; selectAll.Margin = new Thickness(20, 0, 0, 0);
             ApplyButtonHelp(selectAll, (string)selectAll.Content);
-            selectAll.Click += (s, e) => { foreach (var p in packages.Where(MatchesFilter)) p.Selected = p.CanSelect && selectAll.IsChecked == true; };
+            selectAll.Click += (s, e) =>
+            {
+                bool selected = selectAll.IsChecked == true;
+                foreach (var package in VisibleUpdateablePackages().ToList()) package.Selected = selected;
+                RefreshSelectShown();
+            };
             options.Children.Add(selectAll);
             skipVersion.Margin = new Thickness(16, 0, 0, 0);
             skipVersion.Padding = new Thickness(10, 5, 10, 5);
@@ -460,6 +465,7 @@ namespace UpdateHub
             main.Children.Add(RoundedContentCard(list));
             CollectionViewSource.GetDefaultView(packages).Filter = o => MatchesFilter((Package)o);
             refreshNavigation();
+            RefreshSelectShown();
             IlluminateCard(appCard);
         }
 
@@ -467,12 +473,29 @@ namespace UpdateHub
         {
             var view = CollectionViewSource.GetDefaultView(packages); view.Refresh();
             int visible = view.Cast<Package>().Count();
-            if (packages.Count > 0)
+            if (programScanFailed && packages.Count == 0)
+            {
+                summary.Text = "Проверка не завершена";
+                emptyTitle.Text = "Не удалось проверить программы";
+                emptyDescription.Text = "Повторите проверку или откройте журнал.";
+            }
+            else if (!programsScanned && packages.Count == 0)
+            {
+                summary.Text = "Список ещё не загружен";
+                emptyTitle.Text = "Начнём с проверки";
+                emptyDescription.Text = "Нажмите «Проверить обновления».\nМы найдём доступные версии ваших программ.";
+            }
+            else
             {
                 summary.Text = "Показано: " + visible;
                 emptyTitle.Text = "Ничего не найдено";
                 emptyDescription.Text = "Попробуйте изменить поиск или фильтр.";
-                if (visible == 0 && String.IsNullOrWhiteSpace(search.Text) && onlyUpdates.IsChecked == true)
+                if (packages.Count == 0)
+                {
+                    emptyTitle.Text = "Список программ пуст";
+                    emptyDescription.Text = "WinGet не нашёл распознаваемых программ.";
+                }
+                else if (visible == 0 && String.IsNullOrWhiteSpace(search.Text) && onlyUpdates.IsChecked == true)
                 {
                     emptyTitle.Text = "Всё проверено";
                     emptyDescription.Text = packages.Any(p => p.Skipped)
@@ -481,6 +504,19 @@ namespace UpdateHub
                 }
             }
             emptyState.Visibility = visible == 0 ? Visibility.Visible : Visibility.Collapsed;
+            RefreshSelectShown();
+        }
+
+        private IEnumerable<Package> VisibleUpdateablePackages()
+        {
+            return packages.Where(package => package.CanSelect && MatchesFilter(package));
+        }
+
+        private void RefreshSelectShown()
+        {
+            var visible = VisibleUpdateablePackages().ToList();
+            selectAll.IsEnabled = !busy && visible.Count > 0;
+            selectAll.IsChecked = visible.Count > 0 && visible.All(package => package.Selected);
         }
 
         private void RefreshCounters()
@@ -488,6 +524,7 @@ namespace UpdateHub
             totalCount.Text = packages.Count.ToString(); updateCount.Text = packages.Count(p => p.CanSelect).ToString(); selectedCount.Text = packages.Count(p => p.Selected).ToString();
             update.IsEnabled = !busy && !downloadingApp && packages.Any(p => p.Selected && p.CanSelect);
             SetButtonLabel(update, "Обновить выбранные · " + packages.Count(p => p.Selected && p.CanSelect), DownloadIcon, 18, 8);
+            RefreshSelectShown();
         }
 
         private void LoadSkippedVersions(IEnumerable<Package> found, bool required = false)
@@ -537,7 +574,6 @@ namespace UpdateHub
             }
             if (skip) package.Selected = false;
             package.Skipped = skip;
-            selectAll.IsChecked = false;
             RefreshView();
             RefreshCounters();
             RefreshMaintenance();

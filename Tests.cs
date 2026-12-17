@@ -4,6 +4,8 @@ using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -200,6 +202,7 @@ public static class Tests
         }
         else
         {
+            CheckEmptyProgramList(window);
             typeof(MainWindow).GetMethod("ReplacePackages", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, new object[] { real, false });
             typeof(MainWindow).GetMethod("ShowProgress", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, new object[] { "Проверка завершена", 1, 1, false });
         }
@@ -220,6 +223,17 @@ public static class Tests
         Check(items.Count(p => p.Selected) == (target.CanUpdate ? 1 : 0) && target.Selected == target.CanUpdate, "select all only selects visible updateable results");
         var selectedCounter = (System.Windows.Controls.TextBlock)typeof(MainWindow).GetField("selectedCount", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(window);
         Check(selectedCounter.Text == items.Count(p => p.Selected).ToString(), "selected counter follows selection through search");
+        if (target.CanSelect)
+        {
+            search.Text = "no-such-package-for-selection-test";
+            Check(select.IsChecked == false && !select.IsEnabled && target.Selected,
+                "select shown resets for an empty filter and keeps the hidden selection");
+            search.Text = target.Id;
+            Check(select.IsChecked == true && select.IsEnabled, "select shown follows the newly visible selection");
+            target.Selected = false;
+            Check(select.IsChecked == false, "clearing an individual row updates the select shown checkbox");
+            target.Selected = true;
+        }
         CheckUpdateControls(window, select);
         foreach (var p in items) p.Selected = false; select.IsChecked = false;
         search.Text = "no-such-program-xyz";
@@ -379,6 +393,20 @@ public static class Tests
             "embedded Manrope covers Russian text and includes heading weights");
     }
 
+    private static void CheckEmptyProgramList(MainWindow window)
+    {
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var caption = (TextBlock)typeof(MainWindow).GetField("emptyTitle", flags).GetValue(window);
+        var failed = typeof(MainWindow).GetField("programScanFailed", flags);
+        var refresh = typeof(MainWindow).GetMethod("RefreshView", flags);
+        Check(caption.Text == "Начнём с проверки", "the initial catalog invites the user to scan");
+        failed.SetValue(window, true);
+        refresh.Invoke(window, null);
+        Check(caption.Text == "Не удалось проверить программы", "a failed scan gets a distinct empty state");
+        typeof(MainWindow).GetMethod("ReplacePackages", flags).Invoke(window, new object[] { new System.Collections.Generic.List<Package>(), false });
+        Check(caption.Text == "Список программ пуст", "a successful empty scan is displayed as an empty catalog");
+    }
+
     private static void CheckConfirmations(MainWindow owner)
     {
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -426,6 +454,7 @@ public static class Tests
                 "button reference covers transfer and scrolls with a visible close action");
             Capture(help, "preview-button-help.png");
         }), "button reference closes without confirming any action");
+        CheckUpdateGuideRoute(owner);
 
         var restart = (Window)typeof(MainWindow).GetMethod("BuildRestartConfirmation", flags).Invoke(owner, new object[] { new Version(0, 10, 2, 0) });
         Check(ExerciseConfirmation(restart, true, (body, actions) =>
@@ -436,6 +465,74 @@ public static class Tests
             Check(current.Text == SelfUpdate.CurrentVersion.ToString(3) && next.Text == "0.10.2", "restart confirmation compares installed and downloaded versions");
             Capture(restart, "preview-confirm-restart.png");
         }), "restart confirmation accepts an explicit button click");
+    }
+
+    private static void CheckUpdateGuideRoute(MainWindow owner)
+    {
+        var shortcut = owner.InputBindings.OfType<KeyBinding>().Single(binding => binding.Key == Key.F1 && binding.Modifiers == ModifierKeys.None);
+        Exception failure = null;
+        bool opened = false;
+        owner.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
+        {
+            var help = owner.OwnedWindows.Cast<Window>().FirstOrDefault(window => window.IsVisible && window.Title == "Справка");
+            try
+            {
+                Check(help != null, "F1 opens the button reference");
+                var helpBody = (StackPanel)((Border)help.Content).Child;
+                var entries = (StackPanel)((ScrollViewer)helpBody.Children[2]).Content;
+                var openGuide = entries.Children.OfType<Button>().Single(button => Equals(button.Content, "Как работают обновления"));
+                Check(openGuide.IsVisible && openGuide.IsEnabled, "button reference shows an enabled update guide link");
+                help.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
+                {
+                    var guide = help.OwnedWindows.Cast<Window>().FirstOrDefault(window => window.IsVisible);
+                    try
+                    {
+                        Check(guide != null && guide.Title == "Как работают обновления", "the update guide opens inside the help window");
+                        var body = (StackPanel)((Border)guide.Content).Child;
+                        var panel = (StackPanel)((ScrollViewer)body.Children[2]).Content;
+                        var scenarios = panel.Children.OfType<WrapPanel>().Single(group => group.Name == "GuideScenarios");
+                        var stages = panel.Children.OfType<WrapPanel>().Single(group => group.Name == "GuideSteps");
+                        var illustration = panel.Children.OfType<Grid>().Single();
+                        var diagram = ((StackPanel)((Border)illustration.Children[0]).Child).Children.OfType<Image>().Single();
+                        var heading = ((StackPanel)((Border)illustration.Children[1]).Child).Children.OfType<TextBlock>().Single(block => block.Name == "GuideStageTitle");
+                        Check(scenarios.Children.Count == 4 && heading.Text == "WinGet собирает список" &&
+                            ((DrawingImage)diagram.Source).Drawing.Bounds.Width >= 650, "guide loads four scenarios and the embedded vector diagram");
+                        var drawing = (DrawingGroup)((DrawingImage)diagram.Source).Drawing;
+                        var cartridge = (DrawingGroup)drawing.Children[drawing.Children.Count - 1];
+                        var offset = (TranslateTransform)cartridge.Transform;
+                        var initialStation = (double)offset.GetAnimationBaseValue(TranslateTransform.XProperty);
+                        ((Button)scenarios.Children[2]).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                        ((Button)stages.Children[stages.Children.Count - 1]).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                        Check(stages.Children.Count == 6 && heading.Text == "Возвращается предыдущая версия",
+                            "clicking the rollback step updates the guide text");
+                        var frame = new DispatcherFrame();
+                        var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(850) };
+                        settle.Tick += (s, e) => { settle.Stop(); frame.Continue = false; };
+                        settle.Start();
+                        Dispatcher.PushFrame(frame);
+                        Check(offset.X > initialStation + 100 &&
+                            Math.Abs(offset.X - (double)offset.GetAnimationBaseValue(TranslateTransform.XProperty)) < 0.1,
+                            "the illustrated cartridge reaches the rollback station");
+                        Capture(guide, "preview-update-guide.png");
+                        opened = true;
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    finally
+                    {
+                        if (guide != null) guide.Close();
+                    }
+                }));
+                openGuide.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            }
+            catch (Exception ex) { failure = ex; }
+            finally
+            {
+                if (help != null) help.Close();
+            }
+        }));
+        ((RoutedCommand)shortcut.Command).Execute(null, owner);
+        if (failure != null) throw new InvalidOperationException("Update guide check failed.", failure);
+        Check(opened, "the F1 update guide opens and closes without accepting an update");
     }
 
     private static bool ExerciseConfirmation(Window dialog, bool confirm, Action<System.Windows.Controls.StackPanel, System.Windows.Controls.StackPanel> inspect)
