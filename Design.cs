@@ -43,6 +43,11 @@ namespace UpdateHub
         private readonly Button historyRecovery = new Button();
         private readonly UpdateHistory updateHistory = new UpdateHistory(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UpdateHub", "history.jsonl"));
         private bool historyWriteFailed;
+        private readonly Func<System.Threading.Tasks.Task<List<Package>>> historyNameLoader;
+        private List<Package> historyNameCatalog;
+        private readonly Button historyNamesRefresh = new Button { Content = "Обновить названия" };
+        private string historyNamesNotice = "";
+        private bool refreshingHistoryNames;
         private readonly Button skipVersion = new Button { Content = "Пропустить версию", IsEnabled = false };
         private readonly CheckBox scanOnStartup = new CheckBox();
         private const string SkippedVersionsKey = @"Software\CheckUpdate\SkippedVersions";
@@ -298,10 +303,11 @@ namespace UpdateHub
             };
             updatesLink.Click += (s, e) => showPrograms(true);
             allLink.Click += (s, e) => showPrograms(false);
-            historyLink.Click += (s, e) =>
+            historyLink.Click += async (s, e) =>
             {
                 showPage(historyPage);
                 RefreshHistory();
+                if (historyNameCatalog == null) await RefreshHistoryNamesAsync();
             };
             systemLink.Click += (s, e) => showPage(systemPage);
             Func<System.Threading.Tasks.Task> showJournal = async () =>
@@ -600,6 +606,11 @@ namespace UpdateHub
             title.FontWeight = FontWeights.SemiBold;
             header.Children.Add(title);
             header.Children.Add(Label("Попытки обновления программ через Check Update", 13, "#9CAFC7"));
+            historyNamesRefresh.Margin = new Thickness(0, 10, 0, 0);
+            historyNamesRefresh.HorizontalAlignment = HorizontalAlignment.Left;
+            ApplyButtonHelp(historyNamesRefresh, "Обновить названия");
+            historyNamesRefresh.Click += async (s, e) => await RefreshHistoryNamesAsync();
+            header.Children.Add(historyNamesRefresh);
             DockPanel.SetDock(header, Dock.Top);
             historyPage.Children.Add(header);
             historyMessage.Foreground = Paint("#9CAABB");
@@ -636,8 +647,8 @@ namespace UpdateHub
             historyTable.BorderThickness = new Thickness(0);
             var textStyle = new Style(typeof(TextBlock));
             textStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
-            string[] headings = { "ДАТА И ВРЕМЯ", "ПРОГРАММА", "БЫЛА", "НОВАЯ ВЕРСИЯ", "РЕЗУЛЬТАТ" };
-            string[] paths = { "Date", "Name", "Before", "Target", "Result" };
+            string[] headings = { "ДАТА И ВРЕМЯ", "ПРОГРАММА", "БЫЛА", "ВЕРСИЯ ПОСЛЕ", "РЕЗУЛЬТАТ" };
+            string[] paths = { "Date", "DisplayName", "Before", "Target", "Result" };
             int[] widths = { 135, 145, 75, 125, 175 };
             for (int i = 0; i < headings.Length; i++)
             {
@@ -651,7 +662,7 @@ namespace UpdateHub
                     continue;
                 }
                 var style = new Style(typeof(TextBlock), textStyle);
-                style.Setters.Add(new Setter(ToolTipProperty, new Binding(paths[i])));
+                style.Setters.Add(new Setter(ToolTipProperty, new Binding(paths[i] == "DisplayName" ? "NameDetail" : paths[i])));
                 historyTable.Columns.Add(new DataGridTextColumn
                 {
                     Header = headings[i], Binding = new Binding(paths[i]), ElementStyle = style,
@@ -714,17 +725,48 @@ namespace UpdateHub
             try
             {
                 var entries = updateHistory.Read();
+                UpdateHistory.ResolveNames(entries, historyNameCatalog ?? packages.ToList());
                 var selected = historyTable.SelectedItem as HistoryEntry;
                 historyTable.ItemsSource = entries;
                 if (selected != null) historyTable.SelectedItem = entries.FirstOrDefault(entry => entry.Id == selected.Id);
                 historyMessage.Text = historyWriteFailed ? "Часть записей не удалось сохранить. Подробности в журнале."
                     : entries.Count == 0 ? "Здесь появятся записи после первой попытки обновления программы."
-                    : "«Цель» означает версию, которую пытались установить.";
+                    : "Названия — по последней проверке; версии, дата и результат — на момент попытки. «Цель» — версия, которую пытались установить.";
+                if (entries.Count > 0) historyMessage.Text += " " + historyNamesNotice;
+                historyNamesRefresh.IsEnabled = !busy && !downloadingApp && !refreshingHistoryNames;
             }
             catch (Exception ex)
             {
                 historyMessage.Text = "Не удалось прочитать историю. Откройте раздел ещё раз.";
                 Log("Не удалось прочитать историю обновлений: " + ex.Message);
+            }
+        }
+
+        private async System.Threading.Tasks.Task RefreshHistoryNamesAsync()
+        {
+            if (busy || downloadingApp || refreshingHistoryNames) return;
+            if (historyTable.Items.Count == 0) return;
+            refreshingHistoryNames = true;
+            SetBusy(true);
+            historyNamesNotice = "Читаем актуальные названия…";
+            RefreshHistory();
+            try
+            {
+                var found = await historyNameLoader();
+                if (found == null) throw new InvalidOperationException("Каталог программ не получен.");
+                historyNameCatalog = found;
+                historyNamesNotice = "";
+            }
+            catch (Exception ex)
+            {
+                historyNamesNotice = "Обновить названия не удалось. Показаны сохранённые подписи или последняя успешная проверка.";
+                Log("Сверка названий истории: " + ex.Message, true);
+            }
+            finally
+            {
+                refreshingHistoryNames = false;
+                SetBusy(false);
+                RefreshHistory();
             }
         }
     }

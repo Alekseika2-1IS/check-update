@@ -39,6 +39,24 @@ public static class Tests
         if (args.Contains("--rollback-only")) { CheckStartupRollback(); return; }
         if (args.Contains("--session-diagnostics-only")) { CheckSessionDiagnostics(); return; }
         if (args.Contains("--update-policy-only")) { CheckUpdatePolicy(); return; }
+        if (args.Contains("--history-names-only")) { CheckHistoryNames(); return; }
+        if (args.Contains("--history-live-audit"))
+        {
+            var scan = Winget.Run("list --source winget --accept-source-agreements --disable-interactivity", 120000);
+            Check(scan.Code == 0, "real catalog read succeeds");
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UpdateHub", "history.jsonl");
+            byte[] before = File.ReadAllBytes(path);
+            var entries = new UpdateHistory(path).Read();
+            var facts = entries.Select(entry => entry.Name + "|" + entry.Before + "|" + entry.Requested + "|" + entry.Installed + "|" + entry.Time.Ticks + "|" + entry.Result).ToArray();
+            UpdateHistory.ResolveNames(entries, Winget.Parse(scan.Output));
+            foreach (var entry in entries.Where(entry => entry.DisplayName != entry.Name))
+                Console.WriteLine(entry.PackageId + ": " + entry.Name + " -> " + entry.DisplayName);
+            Check(entries.Select(entry => entry.Name + "|" + entry.Before + "|" + entry.Requested + "|" + entry.Installed + "|" + entry.Time.Ticks + "|" + entry.Result).SequenceEqual(facts),
+                "live resolution preserves every recorded fact");
+            Check(File.ReadAllBytes(path).SequenceEqual(before), "live history file remains byte-for-byte unchanged");
+            Console.WriteLine("Resolved labels: " + entries.Count(entry => entry.DisplayName != entry.Name));
+            return;
+        }
         if (args.Contains("--read-only-scan"))
         {
             var scan = Winget.Run("list --source winget --accept-source-agreements --disable-interactivity", 120000);
@@ -47,6 +65,7 @@ public static class Tests
             return;
         }
         CheckAutomaticInstallArguments();
+        CheckHistoryNames();
         CheckSessionDiagnostics();
         CheckUpdatePolicy();
         CheckStartupRollback();
@@ -195,7 +214,8 @@ public static class Tests
         }
         Console.WriteLine("Recognized: " + real.Count + ", with updates: " + real.Count(p => p.CanUpdate));
         var app = new Application();
-        var window = new MainWindow(!offline) { ShowActivated = false, Left = -10000, Top = -10000 };
+        var window = new MainWindow(!offline, offline ? new Func<Task<System.Collections.Generic.List<Package>>>(
+            () => Task.FromResult(new System.Collections.Generic.List<Package>())) : null) { ShowActivated = false, Left = -10000, Top = -10000 };
         if (!offline)
         {
             var startup = (System.Windows.Controls.CheckBox)typeof(MainWindow).GetField("scanOnStartup", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(window);
@@ -311,6 +331,7 @@ public static class Tests
         CheckJournal(window);
         CheckSidebarNavigation(window);
         CheckConfirmations(window);
+        CheckHistoryNamesInterface();
         window.Close(); app.Shutdown();
         Console.WriteLine("All " + checks + " checks passed. No updates installed.");
     }
@@ -436,6 +457,119 @@ public static class Tests
         Check(caption.Text == "Не удалось проверить программы", "a failed scan gets a distinct empty state");
         typeof(MainWindow).GetMethod("ReplacePackages", flags).Invoke(window, new object[] { new System.Collections.Generic.List<Package>(), false });
         Check(caption.Text == "Список программ пуст", "a successful empty scan is displayed as an empty catalog");
+    }
+
+    private static void CheckHistoryNamesInterface()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "CheckUpdate-history-ui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "history.jsonl");
+        var storage = new UpdateHistory(path);
+        storage.Append(new HistoryEntry { PackageId = "Happ.Happ", Name = "Happ - Proxy Utility 4.8.3(640)",
+            Before = "< 4.8.11", Requested = "4.8.17", Installed = "> 4.8.17", Result = "Установлено" });
+        byte[] before = File.ReadAllBytes(path);
+        int mode = 0, calls = 0;
+        Func<Task<System.Collections.Generic.List<Package>>> lookup = () =>
+        {
+            calls++;
+            if (mode == 2) return Task.FromResult<System.Collections.Generic.List<Package>>(null);
+            if (mode == 1)
+            {
+                var failed = new TaskCompletionSource<System.Collections.Generic.List<Package>>();
+                failed.SetException(new IOException("Test catalog unavailable"));
+                return failed.Task;
+            }
+            return Task.FromResult(new System.Collections.Generic.List<Package> {
+                new Package { Id = "Happ.Happ", Name = "Happ - Proxy Utility 4.8.17(657)", Installed = "> 4.8.17" } });
+        };
+        var window = new MainWindow(false, lookup) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000 };
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainWindow).GetField("updateHistory", flags).SetValue(window, storage);
+        typeof(MainWindow).GetField("logFile", flags).SetValue(window, Path.Combine(directory, "activity.log"));
+        try
+        {
+            window.Show();
+            var shell = (Grid)window.Content;
+            var sidebar = (DockPanel)((Border)shell.Children[0]).Child;
+            var links = ((StackPanel)sidebar.Children[2]).Children.OfType<Button>().ToArray();
+            links.Single(button => System.Windows.Automation.AutomationProperties.GetName(button) == "История")
+                .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            var grid = (DataGrid)typeof(MainWindow).GetField("historyTable", flags).GetValue(window);
+            var refresh = (Button)typeof(MainWindow).GetField("historyNamesRefresh", flags).GetValue(window);
+            Check(calls == 1 && ((System.Collections.Generic.IEnumerable<HistoryEntry>)grid.ItemsSource).Single().DisplayName.Contains("4.8.17(657)"),
+                "opening history without a catalog resolves old records using a read-only lookup");
+            Check(((System.Windows.Data.Binding)((DataGridTextColumn)grid.Columns[1]).Binding).Path.Path == "DisplayName",
+                "the history column and sorting use the resolved display name");
+            Capture(window, "preview-history-names.png");
+            mode = 1;
+            refresh.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(((System.Collections.Generic.IEnumerable<HistoryEntry>)grid.ItemsSource).Single().DisplayName.Contains("4.8.17(657)"),
+                "a failed name lookup retains the last successful catalog instead of erasing labels");
+            mode = 2;
+            refresh.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(((System.Collections.Generic.IEnumerable<HistoryEntry>)grid.ItemsSource).Single().DisplayName.Contains("4.8.17(657)"),
+                "a null catalog cannot discard the previously resolved history names");
+            Check(refresh.IsEnabled && !(bool)typeof(MainWindow).GetField("busy", flags).GetValue(window)
+                && ((TextBlock)typeof(MainWindow).GetField("historyMessage", flags).GetValue(window)).Text.Contains("не удалось"),
+                "failed history lookup restores controls and explains stale metadata");
+            Check(File.ReadAllBytes(path).SequenceEqual(before), "resolving old history labels never rewrites its original stored facts");
+        }
+        finally { window.Close(); Directory.Delete(directory, true); }
+    }
+
+    private static void CheckHistoryNames()
+    {
+        var display = typeof(HistoryEntry).GetProperty("DisplayName");
+        var names = typeof(UpdateHistory).GetMethod("ResolveNames");
+        Check(display != null && names != null, "history separates the current display label from the historical name");
+        Action<HistoryEntry, Package[]> resolve = (row, catalog) => names.Invoke(null, new object[] { new[] { row }, catalog });
+        Func<HistoryEntry, string> label = row => (string)display.GetValue(row, null);
+        var entry = new HistoryEntry { PackageId = "Happ.Happ", Name = "Happ - Proxy Utility 4.8.3(640)",
+            Before = "< 4.8.11", Requested = "4.8.17", Result = "Версия не подтверждена", Time = new DateTime(2026, 12, 21, 10, 20, 30, 123, DateTimeKind.Utc) };
+        var current = new Package { Id = "happ.happ", Name = "Happ - Proxy Utility 4.8.17(657)", Installed = "> 4.8.17" };
+        string original = entry.Name, before = entry.Before, requested = entry.Requested, id = entry.Id;
+        DateTime time = entry.Time;
+        entry.Verify(current, true);
+        Check(label(entry) == current.Name && entry.Name == original && entry.Before == before && entry.Requested == requested
+            && entry.Id == id && entry.Time == time && entry.Installed == "> 4.8.17", "successful verification refreshes the label without rewriting historical facts");
+        string confirmed = entry.Installed, result = entry.Result, detail = entry.Detail;
+        current.Name = "Happ - Proxy Utility 5.0.0";
+        current.Installed = "5.0.0";
+        resolve(entry, new[] { current });
+        Check(label(entry) == current.Name && entry.Installed == confirmed && entry.Result == result && entry.Detail == detail,
+            "later catalog names never replace the recorded version or result of an older attempt");
+        resolve(entry, new Package[0]);
+        Check(label(entry) == "Happ - Proxy Utility 4.8.17(657)", "without a current catalog the last verified label is retained");
+        string path = Path.Combine(Path.GetTempPath(), "CheckUpdate-history-names-" + Guid.NewGuid().ToString("N") + ".jsonl");
+        try
+        {
+            var history = new UpdateHistory(path);
+            history.Append(entry);
+            var read = history.Read().Single();
+            Check(label(read) == label(entry) && read.Name == original && read.Before == before && read.Time == time,
+                "the verified label survives restart while the original history record remains readable");
+            Check(!File.ReadAllText(path).Contains("DisplayName"), "catalog-only display labels are not serialized as historical facts");
+        }
+        finally { File.Delete(path); }
+        var mysql = new HistoryEntry { PackageId = "Oracle.MySQL", Name = "MySQL Server 8.0", Requested = "8.4.9", Installed = "8.4.9", Result = "Установлено" };
+        resolve(mysql, new[] { new Package { Id = "Oracle.MySQL", Name = "MySQL Installer", Installed = "1.6.15.0", DetectedVersions = new[] { "1.6.15.0", "8.0.43", "8.4.9" } } });
+        Check(label(mysql) == mysql.Name, "a shared ID never renames a server after an unrelated installer component");
+        resolve(mysql, new[] { new Package { Id = "Oracle.MySQL", Name = "A" }, new Package { Id = "Oracle.MySQL", Name = "B" } });
+        Check(label(mysql) == mysql.Name, "ambiguous duplicate IDs fail closed for name resolution");
+        var legacy = new HistoryEntry { Name = "Legacy 1.0" };
+        resolve(legacy, new[] { new Package { Id = "Vendor.Legacy", Name = "Legacy 2.0" } });
+        Check(label(legacy) == "Legacy 1.0", "old records without IDs are not matched by fuzzy names or stripped version numbers");
+        var samples = new[] { "Bruno 4.4.0", "CrystalDiskInfo 9.9.5", "Microsoft .NET Runtime - 8.0.34 (x64)",
+            "Microsoft Visual C++ 2005 Redistributable", "7-Zip 26.06 (x64)", "Python 3.14.11 (64-bit)", "Программа для учёбы 2027" };
+        foreach (string name in samples)
+        {
+            var row = new HistoryEntry { PackageId = "Vendor.App", Name = "Старая подпись", Result = "Не завершено", Before = "1", Requested = "2" };
+            resolve(row, new[] { new Package { Id = "Vendor.App", Name = name, Installed = "1" } });
+            Check(label(row) == name && row.Result == "Не завершено" && row.Installed == null,
+                "generic ID-based names preserve all product digits and failure facts: " + name);
+            resolve(row, new[] { new Package { Id = "Vendor.Other", Name = name, Installed = "2" } });
+            Check(label(row) == row.Name, "a renamed or removed package cannot borrow another ID's label: " + name);
+        }
     }
 
     private static void CheckUpdatePolicy()

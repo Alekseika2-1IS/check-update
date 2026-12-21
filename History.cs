@@ -20,6 +20,33 @@ namespace UpdateHub
         [DataMember] public string Result { get; set; }
         [DataMember(EmitDefaultValue = false)] public string PackageId { get; set; }
         [DataMember(EmitDefaultValue = false)] public string Detail { get; set; }
+        [DataMember(EmitDefaultValue = false)] public string VerifiedName { get; set; }
+        private string catalogName;
+
+        public string DisplayName { get { return catalogName ?? (String.IsNullOrWhiteSpace(VerifiedName) ? Name : VerifiedName); } }
+        public string NameDetail
+        {
+            get
+            {
+                string source = catalogName != null ? "Название из последней проверки программ."
+                    : !String.IsNullOrWhiteSpace(VerifiedName) ? "Сохранённое название при успешной сверке. Текущее название не подтверждено каталогом."
+                    : "Название из исходной записи. Текущее название не определено однозначно.";
+                return source + "\nПри начале попытки: " + Name + "\nВерсии, дата и результат относятся к самой попытке обновления.";
+            }
+        }
+
+        private bool CanUseName(Package current)
+        {
+            return current != null && !String.IsNullOrWhiteSpace(current.Name)
+                && (current.DetectedVersions == null || current.DetectedVersions.Length <= 1)
+                && (String.IsNullOrEmpty(PackageId) ? String.Equals(current.Name, Name, StringComparison.OrdinalIgnoreCase)
+                    : String.Equals(current.Id, PackageId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public void ResolveName(Package current)
+        {
+            catalogName = CanUseName(current) ? current.Name : null;
+        }
 
         public bool CanRecheck { get { return Result == "Версия не подтверждена" || Result == "Ожидает сверки"; } }
         public bool CanRetry { get { return Result == "Не завершено"; } }
@@ -69,6 +96,8 @@ namespace UpdateHub
             string confirmed = scanSucceeded ? ConfirmedInstalledVersion(current) : null;
             if (confirmed != null)
             {
+                if (CanUseName(current)) VerifiedName = current.Name;
+                ResolveName(current);
                 Installed = confirmed;
                 Result = "Установлено";
                 Detail = current.DetectedVersions != null && current.DetectedVersions.Length > 1
@@ -85,6 +114,12 @@ namespace UpdateHub
         private readonly string path;
 
         public UpdateHistory(string path) { this.path = path; }
+
+        public static void ResolveNames(IEnumerable<HistoryEntry> entries, IEnumerable<Package> catalog)
+        {
+            var packages = catalog == null ? new List<Package>() : catalog.ToList();
+            foreach (var entry in entries) entry.ResolveName(entry.FindPackage(packages));
+        }
 
         public void Append(HistoryEntry entry)
         {

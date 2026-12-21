@@ -16,7 +16,7 @@ using System.Windows.Media.Imaging;
 
 [assembly: System.Reflection.AssemblyTitle("Check Update")]
 [assembly: System.Reflection.AssemblyProduct("Check Update")]
-[assembly: System.Reflection.AssemblyVersion("0.12.8.0")]
+[assembly: System.Reflection.AssemblyVersion("0.12.9.0")]
 
 namespace UpdateHub
 {
@@ -228,8 +228,9 @@ namespace UpdateHub
         private const string SettingsKey = @"Software\CheckUpdate";
         private const string ScanOnStartupSetting = "ScanOnStartup";
 
-        public MainWindow(bool runStartupChecks = true)
+        public MainWindow(bool runStartupChecks = true, Func<Task<List<Package>>> historyLookup = null)
         {
+            historyNameLoader = historyLookup ?? new Func<Task<List<Package>>>(LoadPackagesAsync);
             Title = "Check Update " + SelfUpdate.CurrentVersion.ToString(3) + " — обновления программ"; Width = 1240; Height = 860; MinWidth = 1040; MinHeight = 740;
             var logo = new BitmapImage();
             using (var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("CheckUpdate.Icon.png"))
@@ -292,6 +293,7 @@ namespace UpdateHub
         private void SetBusy(bool value)
         {
             busy = value; scan.IsEnabled = !value && !downloadingApp; update.IsEnabled = !value && !downloadingApp && packages.Any(p => p.CanSelect && p.Selected);
+            historyNamesRefresh.IsEnabled = !value && !downloadingApp && !refreshingHistoryNames;
             RefreshSkipButton();
             RefreshRecoveryButtons();
             appUpdate.IsEnabled = !value && !checkingVersion && !downloadingApp;
@@ -397,8 +399,11 @@ namespace UpdateHub
             foreach (var p in found) { p.PropertyChanged += SelectionChanged; packages.Add(p); }
             programsScanned = true;
             programScanFailed = false;
+            historyNameCatalog = found.ToList();
+            historyNamesNotice = "";
             ShowAttempts(previousAttempts.Where(entry => entry.CanRetry || entry.CanRecheck));
             RefreshCounters(); RefreshView(); RefreshMaintenance();
+            if (historyPage.Visibility == Visibility.Visible) RefreshHistory();
         }
 
         private void ShowAttempts(IEnumerable<HistoryEntry> attempts)
