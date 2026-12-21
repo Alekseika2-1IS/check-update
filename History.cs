@@ -21,8 +21,9 @@ namespace UpdateHub
         [DataMember(EmitDefaultValue = false)] public string PackageId { get; set; }
         [DataMember(EmitDefaultValue = false)] public string Detail { get; set; }
 
-        public bool CanRecheck { get { return Result == "Версия не подтверждена"; } }
+        public bool CanRecheck { get { return Result == "Версия не подтверждена" || Result == "Ожидает сверки"; } }
         public bool CanRetry { get { return Result == "Не завершено"; } }
+        public string StatusDetail { get { return Detail ?? Result; } }
 
         public Package FindPackage(IEnumerable<Package> packages)
         {
@@ -43,19 +44,36 @@ namespace UpdateHub
 
         public bool MatchesInstalledVersion(Package current)
         {
-            return current != null && !String.IsNullOrWhiteSpace(current.Installed) &&
+            return ConfirmedInstalledVersion(current) != null;
+        }
+
+        private string ConfirmedInstalledVersion(Package current)
+        {
+            if (current == null) return null;
+            // A single WinGet ID can map to different products and side-by-side
+            // versions. Never substitute an arbitrary component's version.
+            if (current.DetectedVersions != null && current.DetectedVersions.Length > 1)
+                return current.DetectedVersions.FirstOrDefault(version => !String.IsNullOrWhiteSpace(version)
+                    && !String.Equals(version, "Unknown", StringComparison.OrdinalIgnoreCase)
+                    && !String.Equals(version, Before, StringComparison.OrdinalIgnoreCase)
+                    && String.Equals(version, Requested, StringComparison.OrdinalIgnoreCase));
+            return !String.IsNullOrWhiteSpace(current.Installed) &&
                 !String.Equals(current.Installed, "Unknown", StringComparison.OrdinalIgnoreCase) &&
                 !String.Equals(current.Installed, Before, StringComparison.OrdinalIgnoreCase) &&
-                (String.Equals(current.Installed, Requested, StringComparison.OrdinalIgnoreCase) || !current.CanUpdate);
+                (String.Equals(current.Installed, Requested, StringComparison.OrdinalIgnoreCase) || !current.CanUpdate)
+                    ? current.Installed : null;
         }
 
         public void Verify(Package current, bool scanSucceeded)
         {
-            if (scanSucceeded && MatchesInstalledVersion(current))
+            string confirmed = scanSucceeded ? ConfirmedInstalledVersion(current) : null;
+            if (confirmed != null)
             {
-                Installed = current.Installed;
+                Installed = confirmed;
                 Result = "Установлено";
-                Detail = "Установленная версия подтверждена.";
+                Detail = current.DetectedVersions != null && current.DetectedVersions.Length > 1
+                    ? "Целевая версия подтверждена. WinGet видит несколько установленных версий этого ID; прежняя версия или другой компонент могут оставаться. Работа служб и перенос данных не проверялись."
+                    : "Установленная версия подтверждена.";
             }
             else Result = "Версия не подтверждена";
         }

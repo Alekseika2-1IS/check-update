@@ -28,6 +28,7 @@ namespace UpdateHub
         {
             var icons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var installDirectories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var steamApps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
             foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
             {
@@ -45,6 +46,8 @@ namespace UpdateHub
                                 string name = entry.GetValue("DisplayName") as string;
                                 string icon = entry.GetValue("DisplayIcon") as string;
                                 string location = entry.GetValue("InstallLocation") as string;
+                                string steamId = UpdatePolicy.SteamAppId(entry.GetValue("UninstallString") as string);
+                                if (!String.IsNullOrWhiteSpace(name) && steamId != null) steamApps[name] = steamId;
                                 if (!String.IsNullOrWhiteSpace(name) && !String.IsNullOrWhiteSpace(icon) && !icons.ContainsKey(name))
                                     icons[name] = icon;
                                 if (!String.IsNullOrWhiteSpace(name) && !String.IsNullOrWhiteSpace(location) && !installDirectories.ContainsKey(name))
@@ -62,6 +65,7 @@ namespace UpdateHub
             foreach (var package in packages)
             {
                 string reference;
+                if (steamApps.TryGetValue(package.Name, out reference)) package.SteamId = reference;
                 if (icons.TryGetValue(package.Name, out reference))
                 {
                     ImageSource image;

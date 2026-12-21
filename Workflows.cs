@@ -124,7 +124,7 @@ namespace UpdateHub
                     Content = Label(String.Join(Environment.NewLine, missing), 13, "#EDF4FC") };
                 var dialog = BuildConfirmation("Перенос программ", "Установить недостающие программы?",
                     "Найдено в списке для установки: " + missing.Length, preview,
-                    "WinGet установит доступные программы из своего каталога. Данные и настройки программ в список не входят. Продолжая, вы принимаете условия их установщиков.",
+                    "WinGet запросит тихую установку доступных программ. Windows может запросить права администратора. Данные и настройки программ в список не входят. Продолжая, вы принимаете условия установщиков и источника WinGet.",
                     "Установить", "Отмена", 650);
                 if (!ShowWorkflowConfirmation(dialog)) { status.Text = "Перенос отменён."; return; }
 
@@ -134,8 +134,7 @@ namespace UpdateHub
                 foreach (string id in missing)
                 {
                     ShowProgress("Устанавливаем " + id, completed, missing.Length, false);
-                    var result = await Task.Run(() => Winget.Run("install --id " + Winget.Quote(id) +
-                        " --exact --source winget --no-upgrade --interactive --accept-package-agreements --disable-interactivity", -1));
+                    var result = await Task.Run(() => Winget.Run(Winget.InstallArguments(id), -1));
                     Log("Перенос " + id + ": " + result.Code + "\n" + result.Output + "\n" + result.Error, result.Code != 0);
                     if (result.Code != 0) failures++;
                     completed++;
@@ -222,7 +221,7 @@ namespace UpdateHub
                     ? "Старое расписание приостановлено. Выберите программы и включите его снова."
                     : "Check Update должен быть открыт. При запуске после выбранного времени проверка начнётся в тот же день.";
                 var dialog = BuildConfirmation("Расписание", "Ежедневные обновления", summary, fields,
-                    "WinGet обновит разрешённые программы без отдельного подтверждения. Пропущенные версии исключаются. Установщик может закрыть программу или запросить права.",
+                    "WinGet запросит тихое обновление разрешённых программ. Пропущенные версии, пакеты Steam и неизвестные версии исключаются. При нехватке прав точечный повтор с UAC доступен при ручном запуске. Установщик может закрыть программу или запросить права. Включая расписание, вы принимаете условия обновлений и источника WinGet.",
                     "Сохранить", "Отмена", 620);
                 if (!ShowWorkflowConfirmation(dialog)) return;
                 string selectedTime = time.Text.Trim();
@@ -265,7 +264,7 @@ namespace UpdateHub
 
         internal static List<Package> ScheduledQueue(IEnumerable<Package> available, HashSet<string> allowed)
         {
-            return available.Where(p => p.CanSelect && allowed.Contains(p.Id)).ToList();
+            return available.Where(p => p.CanSelect && !UpdatePolicy.IsUnknownVersion(p.Installed) && allowed.Contains(p.Id)).ToList();
         }
 
         private void StartUpdateSchedule()

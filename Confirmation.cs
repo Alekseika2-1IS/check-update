@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -39,7 +40,9 @@ namespace UpdateHub
             list.Columns.Add(ConfirmationColumn("УСТАНОВЛЕНО", "Installed", 1, "#9CAABB"));
             list.Columns.Add(ConfirmationColumn("НОВАЯ ВЕРСИЯ", "Available", 1, "#89E9FC"));
             return BuildConfirmation("Подтверждение обновлений", "Обновить программы?", "Выбрано программ: " + chosen.Count,
-                RoundedContentCard(list), "Сохраните работу в выбранных программах. Установщики могут запросить права администратора. Нажимая «Обновить», вы принимаете лицензионные условия обновлений.",
+                RoundedContentCard(list), "Сохраните работу в выбранных программах. Установка запрашивается в тихом режиме. При подтверждённой нехватке прав будет точечный повтор с UAC; всё приложение не повышает права."
+                    + (chosen.Any(p => UpdatePolicy.IsUnknownVersion(p.Installed)) ? " Есть программы с неизвестной установленной версией: подтверждение разрешает WinGet установить актуальную версию, даже если определить прежнюю не удалось." : "")
+                    + " Нажимая «Обновить», вы принимаете условия обновлений и источника WinGet.",
                 "Обновить", "Отмена", 660);
         }
 

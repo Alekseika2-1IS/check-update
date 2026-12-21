@@ -22,6 +22,7 @@ finally { $fontResources.Dispose() }
 $compilerArguments += '/resource:' + $fontResourcePath + ',Check Update.g.resources'
 foreach ($reference in $references) { $compilerArguments += '/reference:' + (Join-Path $framework $reference) }
 $compilerArguments += Join-Path $PSScriptRoot 'Program.cs'
+$compilerArguments += Join-Path $PSScriptRoot 'UpdatePolicy.cs'
 $compilerArguments += Join-Path $PSScriptRoot 'SelfUpdate.cs'
 $compilerArguments += Join-Path $PSScriptRoot 'Design.cs'
 $compilerArguments += Join-Path $PSScriptRoot 'Confirmation.cs'

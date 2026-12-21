@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -396,7 +397,12 @@ namespace UpdateHub
             rowRecovery.Click += async (s, e) =>
             {
                 var selected = table.SelectedItem as Package;
-                if (selected != null) await RecoverUpdateAsync(selected.LastAttempt);
+                if (selected != null && selected.SteamId != null)
+                {
+                    try { Process.Start(new ProcessStartInfo(UpdatePolicy.SteamDetailsUri(selected.SteamId)) { UseShellExecute = true }); }
+                    catch (Exception ex) { Log("Открытие Steam: " + ex.Message, true); ShowError("Не удалось открыть Steam."); }
+                }
+                else if (selected != null) await RecoverUpdateAsync(selected.LastAttempt);
             };
             activity.Children.Add(rowAttemptDetail);
             activity.Children.Add(rowRecovery);
@@ -662,6 +668,15 @@ namespace UpdateHub
             rowAttemptDetail.Text = attempt == null ? "" : attempt.Detail ?? "";
             rowAttemptDetail.Visibility = String.IsNullOrEmpty(rowAttemptDetail.Text) ? Visibility.Collapsed : Visibility.Visible;
             ConfigureRecoveryButton(rowRecovery, attempt);
+            if (selected != null && selected.SteamId != null)
+            {
+                rowAttemptDetail.Text = "Эта копия управляется Steam. Обновите или восстановите её в библиотеке Steam; WinGet не установит другую копию поверх.";
+                rowAttemptDetail.Visibility = Visibility.Visible;
+                rowRecovery.Content = "Открыть Steam";
+                rowRecovery.ToolTip = rowAttemptDetail.Text;
+                rowRecovery.Visibility = Visibility.Visible;
+                rowRecovery.IsEnabled = !busy && !downloadingApp;
+            }
             ConfigureRecoveryButton(historyRecovery, historyTable.SelectedItem as HistoryEntry);
         }
 
@@ -679,7 +694,7 @@ namespace UpdateHub
             badge.SetValue(FrameworkElement.StyleProperty, (Style)FindResource("StatusBadge"));
             badge.SetBinding(ContentControl.ContentProperty, new Binding(path));
             badge.SetBinding(Control.ForegroundProperty, new Binding(path) { Converter = new StatusColor() });
-            badge.SetBinding(ToolTipProperty, new Binding(path == "Status" ? "StatusDetail" : path));
+            badge.SetBinding(ToolTipProperty, new Binding("StatusDetail"));
             return new DataTemplate { VisualTree = badge };
         }
 

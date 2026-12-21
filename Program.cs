@@ -16,7 +16,7 @@ using System.Windows.Media.Imaging;
 
 [assembly: System.Reflection.AssemblyTitle("Check Update")]
 [assembly: System.Reflection.AssemblyProduct("Check Update")]
-[assembly: System.Reflection.AssemblyVersion("0.12.5.0")]
+[assembly: System.Reflection.AssemblyVersion("0.12.8.0")]
 
 namespace UpdateHub
 {
@@ -25,6 +25,8 @@ namespace UpdateHub
         public string Name { get; set; }
         public string Id { get; set; }
         public string Installed { get; set; }
+        public string[] DetectedVersions { get; set; }
+        public string SteamId { get; set; }
         public string Available { get; set; }
         public bool CanUpdate { get { return !String.IsNullOrWhiteSpace(Available); } }
         public ImageSource Icon { get; set; }
@@ -37,11 +39,11 @@ namespace UpdateHub
             get { return skipped; }
             set { skipped = value; Changed("CanSelect"); Changed("Status"); }
         }
-        public bool CanSelect { get { return CanUpdate && !Skipped; } }
+        public bool CanSelect { get { return CanUpdate && !Skipped && SteamId == null; } }
         private bool selected;
         public bool Selected { get { return selected; } set { selected = value; Changed("Selected"); } }
         private string status;
-        public string Status { get { return Skipped ? "Версия пропущена" : status ?? (CanUpdate ? "Есть обновление" : "Без обновлений"); } set { status = value; Changed("Status"); Changed("StatusDetail"); } }
+        public string Status { get { return SteamId != null ? "Обновляется через Steam" : Skipped ? "Версия пропущена" : status ?? (CanUpdate ? "Есть обновление" : "Без обновлений"); } set { status = value; Changed("Status"); Changed("StatusDetail"); } }
         public event PropertyChangedEventHandler PropertyChanged;
         private void Changed(string property) { if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs(property)); }
     }
@@ -81,11 +83,37 @@ namespace UpdateHub
 
     public static class Winget
     {
-        public static string UpgradeDetail(int code)
+        public static string UpgradeArguments(string id)
+        {
+            return "upgrade --id " + Quote(id) + " --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity";
+        }
+
+        public static string InstallArguments(string id)
+        {
+            return "install --id " + Quote(id) + " --exact --source winget --no-upgrade --silent --accept-package-agreements --accept-source-agreements --disable-interactivity";
+        }
+
+        public static string RecoveryArguments(string id)
+        {
+            return "install --id " + Quote(id) + " --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity";
+        }
+
+        public static string UpgradeDetail(int code, string output = null)
         {
             switch (unchecked((uint)code))
             {
-                case 0x8A15002B: return "WinGet больше не видит подходящего обновления.";
+                case 0x800704C7: return "Запрос прав Windows отменён. Повторите обновление, когда сможете подтвердить UAC.";
+                case 0x8A150019: return "WinGet требует права администратора. Запустите обновление вручную и подтвердите запрос Windows.";
+                case 0x8A150006:
+                    if (UpdatePolicy.IsInstallerBusy(new CommandResult { Code = code, Output = output }))
+                        return "Windows Installer занят другой установкой. Дождитесь её завершения и повторите обновление.";
+                    return "Windows не смогла завершить запуск установщика. Подробности в журнале WinGet.";
+                case 0x8A15002B:
+                    return output != null && output.IndexOf("--include-unknown", StringComparison.OrdinalIgnoreCase) >= 0
+                        ? "WinGet не смог определить установленную версию. Обновление не запускалось; проверьте версию в самой программе."
+                        : "WinGet больше не видит подходящего обновления.";
+                case 0x801901C3: return "Сервер загрузки отказал в доступе (HTTP 451). Повторная установка без доступного файла не поможет.";
+                case 0x8A150030: return "WinGet не смог удалить предыдущую версию перед установкой. Проверьте журнал Windows Installer: могут требоваться права администратора.";
                 case 0x8A150101:
                 case 0x8A150103: return "Закройте программу и повторите обновление.";
                 case 0x8A150102: return "Дождитесь окончания другой установки и повторите обновление.";
@@ -94,7 +122,7 @@ namespace UpdateHub
                 case 0x8A150109:
                 case 0x8A15010B: return "Для завершения установки требуется перезагрузка Windows. Затем сверьте версию.";
                 case 0x8A15010A: return "Перезагрузите Windows, затем повторите обновление.";
-                case 0x8A15010C: return "Установку отменили. При повторе завершите шаги в окне установщика.";
+                case 0x8A15010C: return "Установку отменили. Повторите обновление и при необходимости подтвердите запрос прав Windows.";
                 default: return String.Format("Установщик или WinGet завершился с кодом 0x{0:X8}. Подробности в журнале.", code);
             }
         }
@@ -103,12 +131,18 @@ namespace UpdateHub
         {
             return code == 0 || unchecked((uint)code) == 0x8A150109 || unchecked((uint)code) == 0x8A15010B;
         }
-        public static CommandResult Run(string arguments, int timeout)
+        public static string ExecutablePath()
         {
             string winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Microsoft", "WindowsApps", "winget.exe");
             if (!File.Exists(winget))
                 throw new FileNotFoundException("WinGet недоступен. Проверьте, что установлен App Installer и включён псевдоним winget.exe.");
+            return winget;
+        }
+
+        public static CommandResult Run(string arguments, int timeout)
+        {
+            string winget = ExecutablePath();
             var info = new ProcessStartInfo(winget, arguments) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
@@ -153,7 +187,12 @@ namespace UpdateHub
             }
             if (packages.Count == 0) throw new FormatException("Windows вернула список, но прочитать программы не удалось.");
             return packages.GroupBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
-                .Select(g => g.OrderByDescending(p => p.CanUpdate).First()).OrderBy(p => p.Name).ToList();
+                .Select(g =>
+                {
+                    var package = g.OrderByDescending(p => p.CanUpdate).First();
+                    package.DetectedVersions = g.Select(p => p.Installed).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    return package;
+                }).OrderBy(p => p.Name).ToList();
         }
 
         public static string Quote(string value)
@@ -200,7 +239,7 @@ namespace UpdateHub
             Icon = logo;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             BuildLayout(logo);
-            Closing += (s, e) => { if (busy || downloadingApp) { e.Cancel = true; MessageBox.Show(this, downloadingApp ? "Дождитесь окончания скачивания обновления Check Update." : installing ? "Дождитесь окончания установки. Установщик может открыть отдельное окно." : "Дождитесь окончания проверки.", "Check Update"); } };
+            Closing += (s, e) => { if (busy || downloadingApp) { e.Cancel = true; MessageBox.Show(this, downloadingApp ? "Дождитесь окончания скачивания обновления Check Update." : installing ? "Дождитесь окончания тихой установки. Windows может запросить права администратора." : "Дождитесь окончания проверки.", "Check Update"); } };
             if (runStartupChecks) Loaded += RunStartupChecks;
         }
 
@@ -280,7 +319,7 @@ namespace UpdateHub
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(logFile));
-                File.AppendAllText(logFile, DateTime.Now.ToString("u") + " " + (error ? "[Ошибка] " : "") + text + Environment.NewLine, Encoding.UTF8);
+                File.AppendAllText(logFile, DateTime.UtcNow.ToString("u") + " " + (error ? "[Ошибка] " : "") + text + Environment.NewLine, Encoding.UTF8);
             }
             catch { }
         }
@@ -465,24 +504,27 @@ namespace UpdateHub
                     var history = new HistoryEntry { PackageId = p.Id, Name = p.Name, Before = p.Installed, Requested = p.Available, Result = "Не завершено" };
                     attempts.Add(history);
                     p.LastAttempt = null;
-                    p.Status = "Установка…"; status.Text = "Обновляем: " + p.Name + ". Если открылся установщик, завершите его шаги.";
+                    p.Status = "Установка…"; status.Text = "Обновляем: " + p.Name + ". Тихая установка; Windows может запросить права администратора.";
                     ShowProgress(String.Format("Программа {0} из {1}: {2} — установка…", succeeded + failed + 1, chosen.Count, p.Name), succeeded + failed, chosen.Count, false);
                     try
                     {
-                        string mode = scheduled ? " --silent" : " --interactive";
-                        var result = await Task.Run(() => Winget.Run("upgrade --id " + Winget.Quote(p.Id) + " --exact --source winget" + mode + " --accept-package-agreements --disable-interactivity", -1));
+                        var elapsed = Stopwatch.StartNew();
+                        var result = await Task.Run(() => UpdatePolicy.Run(p, scheduled));
+                        elapsed.Stop();
                         bool ok = Winget.UpgradeNeedsVerification(result.Code);
-                        Log("Обновление " + p.Id + ": " + result.Code + "\n" + result.Output + "\n" + result.Error, !ok);
+                        Log("Обновление " + p.Id + ": " + result.Code + "\nДлительность команды (загрузка и установка): "
+                            + Math.Round(elapsed.Elapsed.TotalSeconds, 1) + " с.\n" + result.Output + "\n" + result.Error, !ok);
                         if (ok)
                         {
                             succeeded++; successfulIds.Add(p.Id);
-                            history.Result = "Версия не подтверждена";
-                            history.Detail = result.Code == 0 ? "Установщик завершился. Windows пока не подтвердила новую версию." : Winget.UpgradeDetail(result.Code);
+                            history.Result = "Ожидает сверки";
+                            history.Detail = result.Code == 0 ? "WinGet сообщил об успешной установке. Результат требует сверки установленной версии."
+                                : Winget.UpgradeDetail(result.Code);
                         }
                         else
                         {
                             failed++;
-                            history.Detail = Winget.UpgradeDetail(result.Code);
+                            history.Detail = Winget.UpgradeDetail(result.Code, result.Output + "\n" + result.Error);
                         }
                     }
                     catch (Exception ex)
@@ -507,7 +549,7 @@ namespace UpdateHub
                 foreach (var pending in attempts.Where(entry => entry.CanRecheck))
                 {
                     pending.Verify(verification.Packages == null ? null : pending.FindPackage(verification.Packages), verification.Error == null);
-                    if (pending.Installed != null) SaveHistory(pending);
+                    SaveHistory(pending);
                 }
                 if (verification.Packages != null)
                 {

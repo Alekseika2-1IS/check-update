@@ -30,6 +30,26 @@ public static class Tests
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args.Length == 3 && args[0] == "--startup-fixture")
+        {
+            System.Threading.Thread.Sleep(Int32.Parse(args[2]));
+            Environment.Exit(Int32.Parse(args[1]));
+            return;
+        }
+        if (args.Contains("--rollback-only")) { CheckStartupRollback(); return; }
+        if (args.Contains("--session-diagnostics-only")) { CheckSessionDiagnostics(); return; }
+        if (args.Contains("--update-policy-only")) { CheckUpdatePolicy(); return; }
+        if (args.Contains("--read-only-scan"))
+        {
+            var scan = Winget.Run("list --source winget --accept-source-agreements --disable-interactivity", 120000);
+            Check(scan.Code == 0, "real read-only WinGet scan succeeds without starting the scheduler");
+            Check(Winget.Parse(scan.Output).Count > 0, "real read-only WinGet output parses");
+            return;
+        }
+        CheckAutomaticInstallArguments();
+        CheckSessionDiagnostics();
+        CheckUpdatePolicy();
+        CheckStartupRollback();
         CheckProgramTransferAndSchedule();
         CheckRateLimitResponse();
         CheckShortcutIcon();
@@ -275,6 +295,11 @@ public static class Tests
         attempt.Result = "Версия не подтверждена";
         typeof(MainWindow).GetMethod("RefreshRecoveryButtons", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
         Check((string)action.Content == "Сверить версию", "unconfirmed program row offers verification");
+        target.SteamId = "1905180";
+        typeof(MainWindow).GetMethod("RefreshRecoveryButtons", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
+        Check(action.Visibility == Visibility.Visible && (string)action.Content == "Открыть Steam" && !target.CanSelect,
+            "Steam row offers its own manager instead of a WinGet retry");
+        target.SteamId = null;
         if (!offline)
         {
             var checkingSystem = typeof(MainWindow).GetField("checkingSystem", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -339,6 +364,12 @@ public static class Tests
                 "large logs show recent complete entries");
             File.WriteAllText(file, fixture);
             pathField.SetValue(window, file);
+            typeof(MainWindow).GetMethod("Log", flags).Invoke(window, new object[] { "UTC timestamp regression", false });
+            string logged = JournalSnapshot.Read(file).Entries.Last().Timestamp;
+            var instant = DateTime.ParseExact(logged, "yyyy-MM-dd HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal);
+            Check(Math.Abs((DateTime.UtcNow - instant).TotalSeconds) < 5, "journal Z timestamp records UTC rather than local time");
+            File.WriteAllText(file, fixture);
 
             var shell = (System.Windows.Controls.Grid)window.Content;
             var sidebar = (System.Windows.Controls.DockPanel)((System.Windows.Controls.Border)shell.Children[0]).Child;
@@ -407,6 +438,206 @@ public static class Tests
         Check(caption.Text == "Список программ пуст", "a successful empty scan is displayed as an empty catalog");
     }
 
+    private static void CheckUpdatePolicy()
+    {
+        var type = typeof(Winget).Assembly.GetType("UpdateHub.UpdatePolicy");
+        Check(type != null, "package updates have a bounded, testable recovery policy");
+        Func<string, object[], object> call = (name, values) => type.GetMethod(name).Invoke(null, values);
+        int uninstall = unchecked((int)0x8A150030);
+        Check((bool)call("ShouldElevate", new object[] { uninstall, true, false, false })
+            && !(bool)call("ShouldElevate", new object[] { uninstall, false, false, false })
+            && !(bool)call("ShouldElevate", new object[] { uninstall, true, false, true })
+            && !(bool)call("ShouldElevate", new object[] { uninstall, true, true, false }),
+            "only a confirmed admin requirement elevates one manual package, never the app or schedule");
+        Check((string)call("SteamAppId", new object[] { "\"D:\\Steam\\steam.exe\" steam://uninstall/1905180" }) == "1905180"
+            && call("SteamAppId", new object[] { "steam://uninstall/1905180?override=bad" }) == null
+            && call("SteamAppId", new object[] { "https://example.com/1905180" }) == null,
+            "Steam management accepts only a validated app ID, not arbitrary URLs");
+        var now = DateTime.UtcNow;
+        Check((bool)call("IsMsiAdminMessage", new object[] { "MsiInstaller", "Product: Java 8 -- Error 1730", "Java 8", now, now.AddSeconds(-1) })
+            && !(bool)call("IsMsiAdminMessage", new object[] { "Other", "Java 8 Error 1730", "Java 8", now, now.AddSeconds(-1) })
+            && !(bool)call("IsMsiAdminMessage", new object[] { "MsiInstaller", "Other App Error 1730", "Java 8", now, now.AddSeconds(-1) })
+            && !(bool)call("IsMsiAdminMessage", new object[] { "MsiInstaller", "Java 8 Error 1730", "Java 8", now.AddMinutes(-5), now }),
+            "MSI elevation evidence is scoped to the current product, source and attempt");
+        var run = type.GetMethod("Execute");
+        var seen = new System.Collections.Generic.List<string>();
+        Func<string, bool, CommandResult> executor = (arguments, elevated) =>
+        {
+            seen.Add((elevated ? "admin " : "user ") + arguments);
+            return seen.Count == 1 ? new CommandResult { Code = uninstall } : new CommandResult { Code = 0 };
+        };
+        var package = new Package { Id = "Oracle.JavaRuntimeEnvironment", Name = "Java 8", Installed = "1", Available = "2" };
+        Func<DateTime, bool> evidence = started => true;
+        Action<int> wait = milliseconds => { };
+        var result = (CommandResult)run.Invoke(null, new object[] { package, false, false, executor, evidence, wait });
+        Check(result.Code == 0 && seen.Count == 2 && seen[0].StartsWith("user upgrade") && seen[1].StartsWith("admin upgrade"),
+            "a manual MSI permission failure gets exactly one targeted UAC retry");
+        seen.Clear();
+        executor = (arguments, elevated) => { seen.Add(arguments); return new CommandResult { Code = unchecked((int)0x800704C7) }; };
+        result = (CommandResult)run.Invoke(null, new object[] { package, false, false, executor, evidence, wait });
+        Check(seen.Count == 1 && result.Code == unchecked((int)0x800704C7), "cancelled UAC is not retried");
+        seen.Clear();
+        executor = (arguments, elevated) => { seen.Add(arguments); return new CommandResult { Code = seen.Count == 1 ? 1618 : 0 }; };
+        result = (CommandResult)run.Invoke(null, new object[] { package, false, false, executor, evidence, wait });
+        Check(result.Code == 0 && seen.Count == 2 && seen[1].StartsWith("install --id") && !seen[1].Contains("--no-upgrade"),
+            "a busy MSI retries once with install-or-upgrade to recover a removed previous version");
+        seen.Clear();
+        int waits = 0;
+        executor = (arguments, elevated) => { seen.Add(arguments); return new CommandResult { Code = 1618 }; };
+        Action<int> countedWait = milliseconds => { Check(milliseconds == 5000, "installer recovery uses the documented bounded delay"); waits++; };
+        result = (CommandResult)run.Invoke(null, new object[] { package, false, false, executor, evidence, countedWait });
+        Check(seen.Count == 2 && waits == 1 && result.Code == 1618, "a persistently busy installer never creates an infinite retry loop");
+        seen.Clear();
+        executor = (arguments, elevated) => { seen.Add((elevated ? "admin " : "user ") + arguments); return new CommandResult { Code = uninstall }; };
+        run.Invoke(null, new object[] { package, true, false, executor, evidence, wait });
+        Check(seen.Count == 1 && seen[0].StartsWith("user "), "scheduled MSI denial does not trigger an unattended UAC retry");
+        package.Installed = "Unknown";
+        seen.Clear();
+        executor = (arguments, elevated) => { seen.Add(arguments); return new CommandResult { Code = 0 }; };
+        run.Invoke(null, new object[] { package, false, false, executor, evidence, wait });
+        Check(seen.Single().Contains("--include-unknown"), "manual confirmation permits updating an unknown non-Steam version");
+        seen.Clear();
+        result = (CommandResult)run.Invoke(null, new object[] { package, true, false, executor, evidence, wait });
+        Check(seen.Count == 0 && result.Code != 0, "schedule never silently overrides an unknown version");
+        typeof(Package).GetProperty("SteamId").SetValue(package, "1905180", null);
+        seen.Clear();
+        result = (CommandResult)run.Invoke(null, new object[] { package, false, false, executor, evidence, wait });
+        Check(seen.Count == 0 && !package.CanSelect && result.Code != 0, "Steam packages never reach a WinGet installer even when version is unknown");
+    }
+
+    private static void CheckSessionDiagnostics()
+    {
+        var pending = new HistoryEntry { Result = "Ожидает сверки", Before = "1", Requested = "2" };
+        Check(pending.CanRecheck && !pending.CanRetry, "awaiting verification is pending, not an installer failure");
+        var color = new StatusColor();
+        Check(color.Convert(pending.Result, null, null, null).ToString() != color.Convert("Не завершено", null, null, null).ToString(),
+            "pending verification does not use the installation-failure color");
+        string table = Row("Name", "Id", "Version", "Available") + "\n" + new string('-', 90) + "\n";
+        var mapped = Winget.Parse(table + Row("MySQL Installer", "Oracle.MySQL", "1.6.15.0", "") + "\n"
+            + Row("MySQL Server 8.0", "Oracle.MySQL", "8.0.43", "") + "\n"
+            + Row("MySQL Server 8.4", "Oracle.MySQL", "8.4.9", "")).Single();
+        var mysql = new HistoryEntry { Before = "8.0.43", Requested = "8.4.9", Result = "Ожидает сверки" };
+        mysql.Verify(mapped, true);
+        Check(mysql.Installed == "8.4.9" && mysql.Result == "Установлено" && mysql.Detail.Contains("несколько"),
+            "duplicate WinGet IDs confirm the exact target and disclose side-by-side versions");
+        mapped = Winget.Parse(table + Row("MySQL Installer", "Oracle.MySQL", "1.6.15.0", "") + "\n"
+            + Row("MySQL Server 8.0", "Oracle.MySQL", "8.0.43", "")).Single();
+        mysql = new HistoryEntry { Before = "8.0.43", Requested = "8.4.9", Result = "Ожидает сверки" };
+        mysql.Verify(mapped, true);
+        Check(mysql.Installed == null && mysql.CanRecheck, "a different component with the same ID cannot confirm a missing target");
+        var explain = typeof(Winget).GetMethod("UpgradeDetail", new[] { typeof(int), typeof(string) });
+        Check(explain != null, "upgrade diagnostics use both the exit code and command output");
+        string unknown = (string)explain.Invoke(null, new object[] { unchecked((int)0x8A15002B), "This package's version number cannot be determined. --include-unknown" });
+        string generic = (string)explain.Invoke(null, new object[] { unchecked((int)0x8A15002B), "No applicable upgrade found." });
+        Check(unknown.Contains("определить установленную версию") && !generic.Contains("определить установленную версию"),
+            "unknown installed version is distinguished from no applicable update");
+        Check(Winget.UpgradeDetail(unchecked((int)0x801901C3)).Contains("451")
+            && Winget.UpgradeDetail(unchecked((int)0x8A150030)).Contains("удалить предыдущую"),
+            "HTTP access refusal and previous-version uninstall failure have actionable explanations");
+    }
+
+    private static void CheckAutomaticInstallArguments()
+    {
+        foreach (string methodName in new[] { "UpgradeArguments", "InstallArguments" })
+        {
+            var builder = typeof(Winget).GetMethod(methodName, BindingFlags.Public | BindingFlags.Static);
+            Check(builder != null, methodName + " exposes the actual silent installation policy");
+            string arguments = (string)builder.Invoke(null, new object[] { "Notepad++.Notepad++" });
+            Check(arguments.Contains(" --silent ") && !arguments.Contains("--interactive")
+                && arguments.Contains("--exact --source winget") && arguments.Contains("--disable-interactivity")
+                && arguments.Contains("--accept-package-agreements") && arguments.Contains("--accept-source-agreements"),
+                methodName + " requests silent exact installation with noninteractive agreements");
+            Check(methodName != "InstallArguments" || arguments.Contains("--no-upgrade"), "import never upgrades an existing package");
+            bool rejected = false;
+            try { builder.Invoke(null, new object[] { "Vendor.App --override bad" }); }
+            catch (TargetInvocationException ex) { rejected = ex.InnerException is ArgumentException; }
+            Check(rejected, methodName + " rejects command injection in package IDs");
+        }
+    }
+
+    private static void CheckStartupRollback()
+    {
+        var monitor = typeof(SelfUpdate).GetMethod("StartAndMonitor", BindingFlags.Public | BindingFlags.Static);
+        Check(monitor != null, "self-update observes the new process instead of only creating it");
+        var replacement = typeof(SelfUpdate).GetMethod("ReplaceAndRestart", new[] { typeof(string), typeof(string), typeof(string), typeof(Action<string>), typeof(Action<string>) });
+        Check(replacement != null, "rollback supports one verified restart of the previous executable");
+        Action<System.Diagnostics.ProcessStartInfo, int> observe = (info, milliseconds) =>
+        {
+            try { monitor.Invoke(null, new object[] { info, milliseconds }); }
+            catch (TargetInvocationException ex) { throw ex.InnerException; }
+        };
+        string directory = Path.Combine(Path.GetTempPath(), "CheckUpdate-startup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string source = Path.Combine(directory, "new.exe"), target = Path.Combine(directory, "app.exe");
+        try
+        {
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), source);
+            Action<string, int> launch = (path, code) => observe(new System.Diagnostics.ProcessStartInfo(path, "/d /c exit " + code)
+                { UseShellExecute = false, CreateNoWindow = true }, 5000);
+            Action<Action<string>, Action<string>> replace = (start, previous) =>
+            {
+                try { replacement.Invoke(null, new object[] { source, target, SelfUpdate.Hash(source), start, previous }); }
+                catch (TargetInvocationException ex) { throw ex.InnerException; }
+            };
+            File.WriteAllText(target, "previous version");
+            bool restoredStarted = false, writeBlocked = false, failed = false;
+            try
+            {
+                replace(path => launch(path, 23), path =>
+                {
+                    restoredStarted = File.ReadAllText(path) == "previous version";
+                    try { using (File.OpenWrite(path)) { } } catch (IOException) { writeBlocked = true; }
+                });
+            }
+            catch (IOException) { failed = true; }
+            Check(failed && restoredStarted && writeBlocked && File.ReadAllText(target) == "previous version",
+                "a real process exiting with an error restores and restarts the locked previous version");
+            restoredStarted = false;
+            replace(path => launch(path, 0), path => restoredStarted = true);
+            Check(!restoredStarted && SelfUpdate.Hash(target) == SelfUpdate.Hash(source)
+                && File.ReadAllText(target + ".previous") == "previous version", "normal early close does not trigger rollback");
+            File.WriteAllText(target, "previous version");
+            string detail = null;
+            try { replace(path => launch(path, 24), path => { throw new IOException("previous start failed"); }); }
+            catch (IOException ex) { detail = ex.Message; }
+            Check(File.ReadAllText(target) == "previous version" && detail != null && detail.Contains("восстановлена"),
+                "failed recovery launch still leaves the restored executable and reports it accurately");
+            restoredStarted = false;
+            detail = null;
+            try
+            {
+                replace(path => { File.WriteAllText(path + ".previous", "damaged backup"); throw new IOException("failed start"); },
+                    path => restoredStarted = true);
+            }
+            catch (IOException ex) { detail = ex.Message; }
+            Check(!restoredStarted && detail != null && detail.Contains("не прошёл проверку"),
+                "a changed backup is never launched or recommended for manual launch");
+            File.WriteAllText(target, "previous version");
+            FileStream locked = null;
+            try
+            {
+                detail = null;
+                try { replace(path => { locked = File.OpenRead(path); throw new IOException("failed start"); }, path => restoredStarted = true); }
+                catch (IOException ex) { detail = ex.Message; }
+                Check(detail != null && detail.Contains(target + ".previous") && File.ReadAllText(target + ".previous") == "previous version",
+                    "failed file restoration preserves the backup and reports its path");
+            }
+            finally { if (locked != null) locked.Dispose(); }
+            string fixture = Assembly.GetExecutingAssembly().Location;
+            var running = new System.Diagnostics.ProcessStartInfo(fixture, "--startup-fixture 23 600")
+                { UseShellExecute = false, CreateNoWindow = true };
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            observe(running, 50);
+            Check(clock.ElapsedMilliseconds >= 50 && clock.ElapsedMilliseconds < 2000,
+                "startup observation waits for its bounded interval and ignores later exits");
+            System.Threading.Thread.Sleep(700);
+            bool invalidTimeout = false;
+            try { observe(running, -1); } catch (ArgumentOutOfRangeException) { invalidTimeout = true; }
+            Check(invalidTimeout, "invalid observation interval is rejected before creating a process");
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
     private static void CheckConfirmations(MainWindow owner)
     {
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -443,6 +674,16 @@ public static class Tests
             Check(list.ItemContainerGenerator.ContainerFromItem(queue.Last()) is System.Windows.Controls.DataGridRow
                 && actions.IsVisible, "long program queue scrolls to the last entry with actions still visible");
         }), "program confirmation cancels without accepting the queue");
+
+        queue[0].Installed = "Unknown";
+        var unknown = (Window)typeof(MainWindow).GetMethod("BuildProgramConfirmation", flags).Invoke(owner, new object[] { queue });
+        Check(!ExerciseConfirmation(unknown, false, (body, actions) =>
+        {
+            Check(body.Children.OfType<TextBlock>().Any(text => text.Text.Contains("неизвестной установленной версией"))
+                && actions.TranslatePoint(new Point(0, actions.ActualHeight), body).Y <= body.ActualHeight,
+                "unknown-version consent is explicit and its confirmation actions remain visible");
+            Capture(unknown, "preview-confirm-unknown.png");
+        }), "unknown-version installation still requires an explicit confirmation");
 
         var help = (Window)typeof(MainWindow).GetMethod("BuildButtonHelp", flags).Invoke(owner, null);
         Check(!ExerciseConfirmation(help, false, (body, actions) =>

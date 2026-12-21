@@ -289,10 +289,12 @@ namespace UpdateHub
             catch { if (File.Exists(path)) File.Delete(path); throw; }
         }
 
-        public static void ReplaceAndRestart(string source, string target, string expectedHash, Action<string> start)
+        public static void ReplaceAndRestart(string source, string target, string expectedHash, Action<string> start,
+            Action<string> restartPrevious = null)
         {
             if (!ValidHash(expectedHash) || !String.Equals(Hash(source), expectedHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Проверка обновления не пройдена.");
+            string previousHash = Hash(target);
             string stage = target + ".update-" + Guid.NewGuid().ToString("N");
             string backup = target + ".previous";
             try
@@ -302,7 +304,7 @@ namespace UpdateHub
                 File.Replace(stage, target, backup, true);
                 try
                 {
-                    // Keep the installed file open without write or delete sharing until process creation completes.
+                    // Keep the verified file protected through process creation and early-crash observation.
                     using (var installed = File.OpenRead(target))
                     {
                         if (!String.Equals(Hash(installed), expectedHash, StringComparison.OrdinalIgnoreCase))
@@ -310,10 +312,35 @@ namespace UpdateHub
                         start(target);
                     }
                 }
-                catch
+                catch (Exception startupError)
                 {
-                    File.Replace(backup, target, null);
-                    throw;
+                    try { File.Replace(backup, target, null); }
+                    catch (Exception recoveryError)
+                    {
+                        throw new IOException("Новая версия не запустилась. Не удалось восстановить прежний файл. Резервная копия: " + backup,
+                            new AggregateException(startupError, recoveryError));
+                    }
+                    try
+                    {
+                        using (var previous = File.OpenRead(target))
+                        {
+                            if (!String.Equals(Hash(previous), previousHash, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("Резервная версия не прошла проверку контрольной суммы.");
+                            if (restartPrevious != null) restartPrevious(target);
+                        }
+                    }
+                    catch (InvalidDataException recoveryError)
+                    {
+                        throw new IOException("Восстановленный файл не прошёл проверку. Не запускайте его; установите Check Update из проверенного выпуска.",
+                            new AggregateException(startupError, recoveryError));
+                    }
+                    catch (Exception recoveryError)
+                    {
+                        throw new IOException("Предыдущая версия восстановлена, но её автоматический запуск не удался. Откройте Check Update вручную.",
+                            new AggregateException(startupError, recoveryError));
+                    }
+                    throw new IOException(restartPrevious == null ? "Новая версия не запустилась. Предыдущая версия восстановлена."
+                        : "Новая версия завершилась с ошибкой. Предыдущая версия восстановлена и запущена.", startupError);
                 }
             }
             finally { if (File.Exists(stage)) File.Delete(stage); }
@@ -343,6 +370,21 @@ namespace UpdateHub
             return new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory };
         }
 
+        // A short-lived helper observes early crashes only. It never keeps running
+        // with the application and never treats an ordinary close (exit 0) as a crash.
+        public const int StartupObservationMilliseconds = 15000;
+
+        public static void StartAndMonitor(ProcessStartInfo info, int observationMilliseconds)
+        {
+            if (observationMilliseconds < 0) throw new ArgumentOutOfRangeException("observationMilliseconds");
+            using (var process = Process.Start(info))
+            {
+                if (process == null) throw new IOException("Windows не создала процесс Check Update.");
+                if (observationMilliseconds > 0 && process.WaitForExit(observationMilliseconds) && process.ExitCode != 0)
+                    throw new IOException(String.Format("Новая версия завершилась при запуске с кодом 0x{0:X8}.", process.ExitCode));
+            }
+        }
+
         public static bool RunHelper(string[] args)
         {
             if (args.Length == 0 || args[0] != "--apply-update") return false;
@@ -361,7 +403,9 @@ namespace UpdateHub
                 if (installed.Name != typeof(SelfUpdate).Assembly.GetName().Name || installed.Version != CurrentVersion
                     || !String.Equals(Hash(args[2]), Hash(typeof(SelfUpdate).Assembly.Location), StringComparison.Ordinal))
                     throw new InvalidDataException("Установленный файл Check Update изменился. Повторите проверку версии.");
-                ReplaceAndRestart(args[3], args[2], args[5], path => { using (Process.Start(ExecutableStartInfo(path))) { } });
+                ReplaceAndRestart(args[3], args[2], args[5],
+                    path => StartAndMonitor(ExecutableStartInfo(path), StartupObservationMilliseconds),
+                    path => StartAndMonitor(ExecutableStartInfo(path), 0));
             }
             catch (Exception ex)
             {
